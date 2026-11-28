@@ -1,6 +1,6 @@
 /*
  ============================================================================
-  ADQ INCOME ZONE — TELEGRAM BOT  (Task Bot + 📱 NUMBER PANEL)
+  ADQ INCOME ZONE — TELEGRAM BOT  (Task Bot + 📱 NUMBER PANEL + 🌐 Language + 👮 Sub Admin)
  ============================================================================
   Render Environment:
     BOT_TOKEN                = BotFather token
@@ -8,13 +8,13 @@
     EXPORT_SECRET            = (optional)
     --- Number Panel ---
     VOLTEX_API_KEY           = (V1) Voltex API key
-    IVAS_API_KEY             = (V2) IVAS Developer API key (sk_live_...)
-    IVAS_WEBHOOK_SECRET      = (V2, প্রস্তাবিত) IVAS Webhooks পেজের signing secret
+    YESMS_API_KEY            = (V2) YE SMS authkey
+    IVAS_API_KEY             = (V3) IVAS Developer API key (sk_live_...)
+    IVAS_WEBHOOK_SECRET      = (V3, প্রস্তাবিত) IVAS Webhooks পেজের signing secret
     FORWARD_GROUP_ID         = (optional) OTP group post
-    CHANNEL_URL              = (optional) group post-এর JOIN CHANNEL লিংক
-    GET_NUMBER_URL           = (optional) group post-এর Get Number লিংক
-    POLL_INTERVAL            = (optional) default 6000
-    MAX_PENDING              = (optional) default 20
+    CHANNEL_URL / GET_NUMBER_URL / POLL_INTERVAL / MAX_PENDING = (optional)
+    --- Language ---
+    GOOGLE_TRANSLATE_KEY     = (optional) Google Cloud Translation API key
  ============================================================================
 */
 
@@ -27,13 +27,13 @@ import ExcelJS from "exceljs";
 import axios from "axios";
 import FormData from "form-data";
 import { createNumberPanel } from "./number_panel.js";
+import { createI18n, LANGS, LANG_CODES, NT } from "./i18n.js";
 
 /* ------------------------------------------------------------------ */
 /*  KEEP-ALIVE HTTP SERVER (Render + UptimeRobot)                      */
 /* ------------------------------------------------------------------ */
 const server = http
   .createServer((req, res) => {
-    // 📡 IVAS (V2) webhook: POST /ivas-webhook
     if (req.method === "POST" && String(req.url || "").split("?")[0] === "/ivas-webhook") {
       try {
         return NP.handleWebhook(req, res);
@@ -64,7 +64,6 @@ const EXPORT_SECRET = process.env.EXPORT_SECRET || BOT_TOKEN;
 let sa;
 try {
   let raw = process.env.FIREBASE_SERVICE_ACCOUNT.trim();
-  // ভুল করে পুরো JSON এর চারপাশে কোটেশন দিলে সেটা সরিয়ে ফেলা
   if ((raw.startsWith("'") && raw.endsWith("'")) || (raw.startsWith('"') && raw.endsWith('"') && raw[1] === "{")) {
     raw = raw.slice(1, -1);
   }
@@ -99,6 +98,7 @@ const BTN = {
   history: "📜 History",
   refer: "🎁 Refer",
   number: "📱 NUMBER PANEL",
+  lang: "🌐 Language",
 };
 const ABTN = {
   stats: "📊 Stats",
@@ -114,6 +114,26 @@ const ABTN = {
   back: "🔙 User Menu",
   panel: "🛠️ Admin Panel",
   otp: "📱 OTP Admin",
+  subs: "👮 Sub Admins",
+};
+
+// Sub Admin-কে যে যে ফিচারের অনুমতি দেওয়া যায়
+const PERMS = {
+  stats: "📊 Stats",
+  users: "👥 Users",
+  files: "📥 All Files",
+  process: "🎯 Process Good",
+  wd: "💸 Withdrawals",
+  badges: "🎖️ Badges",
+  bc: "📢 Broadcast",
+  settings: "⚙️ Settings",
+  tasks: "🎯 Tasks",
+  manage: "👤 User Manage",
+  otp: "📱 OTP Admin",
+};
+const PERM_BTN = {
+  stats: ABTN.stats, users: ABTN.users, files: ABTN.files, process: ABTN.bad, wd: ABTN.wd, badges: ABTN.badges,
+  bc: ABTN.bc, settings: ABTN.settings, tasks: ABTN.tasks, manage: ABTN.manage, otp: ABTN.otp,
 };
 
 // Telegram button রঙ: "success" = সবুজ, "danger" = লাল, "primary" = নীল
@@ -127,28 +147,18 @@ const METHODS = { bkash: "bKash", nagad: "Nagad", rocket: "Rocket", binance: "Bi
 const FILE_EXTS = ["xlsx", "xls", "csv", "txt", "tsv"];
 const MAX_FILE = 15 * 1024 * 1024;
 const ERR_MSG = "❌ কিছু একটা সমস্যা হয়েছে। একটু পরে আবার চেষ্টা করুন।";
+const CLOSED_SHOW_DAYS = 7; // শেষ হওয়া task ইউজারের লিস্টে কতদিন "Closed" দেখাবে
 
-const buildMainMenu = (isAdm) => {
+const buildMainMenu = (isStaff) => {
   const rows = [
     [BTN.task, BTN.balance],
     [BTN.withdraw, BTN.leaderboard],
     [BTN.profile, BTN.history],
     [BTN.refer, BTN.number],
+    isStaff ? [BTN.lang, ABTN.panel] : [BTN.lang],
   ];
-  if (isAdm) rows.push([ABTN.panel]);
   return Markup.keyboard(rows.map((row) => row.map(kbBtn))).resize();
 };
-
-const adminMenu = Markup.keyboard(
-  [
-    [ABTN.stats, ABTN.users],
-    [ABTN.files, ABTN.wd],
-    [ABTN.badges, ABTN.bc],
-    [ABTN.settings, ABTN.tasks],
-    [ABTN.otp],
-    [ABTN.manage, ABTN.back],
-  ].map((row) => row.map(kbBtn))
-).resize();
 
 /* ------------------------------------------------------------------ */
 /*  HELPERS                                                            */
@@ -193,6 +203,8 @@ const bn2en = (s) => String(s).replace(/[০-৯]/g, (d) => "০১২৩৪৫�
 const norm = (v) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 const extOf = (name) => (String(name || "").split(".").pop() || "").toLowerCase();
 const kbx = (kb) => ({ parse_mode: "HTML", reply_markup: kb.reply_markup });
+const HDR = "<code>━━━━━━━━━━━━━━━━━━</code>";
+const hd = (icon, title) => `${icon} <b>${title}</b>\n${HDR}`;
 
 const genReferCode = () => {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -212,6 +224,8 @@ async function edit(ctx, text, kb) {
     await ctx.reply(text, extra);
   }
 }
+// callback হলে edit, নইলে নতুন মেসেজ
+const screen = (ctx, text, kb) => (ctx.callbackQuery ? edit(ctx, text, kb) : ctx.reply(text, kbx(kb)));
 
 async function sendLong(ctx, text, extra = {}) {
   const chunks = [];
@@ -257,14 +271,39 @@ const getSession = async (id) => {
 const setSession = (id, data) => sessRef(id).set({ ...data, updatedAt: Timestamp.now() });
 const clearSession = (id) => sessRef(id).delete();
 
-/* ---- users ---- */
+/* ---- users + roles ---- */
 const userRef = (id) => db.collection("users").doc(String(id));
 const getUser = async (id) => {
   const s = await userRef(id).get();
   return s.exists ? { id: s.id, ...s.data() } : null;
 };
-const isAdmin = async (id) => (await getUser(id))?.role === "admin";
-const userKb = async (id) => kbx(buildMainMenu(await isAdmin(id)));
+// can(id, perm): মূল Admin সবকিছু পারে; Sub Admin শুধু যেটার অনুমতি পেয়েছে; perm না দিলে শুধু মূল Admin
+async function can(id, perm) {
+  const u = await getUser(id);
+  if (!u) return false;
+  if (u.role === "admin") return true;
+  return u.role === "subadmin" && !!perm && u.perms?.[perm] === true;
+}
+const isOwner = async (id) => (await getUser(id))?.role === "admin";
+const isStaff = async (id) => {
+  const r = (await getUser(id))?.role;
+  return r === "admin" || r === "subadmin";
+};
+const userKb = async (id) => kbx(buildMainMenu(await isStaff(id)));
+
+async function adminMenuFor(id) {
+  const u = await getUser(id);
+  const owner = u?.role === "admin";
+  const sub = u?.role === "subadmin";
+  const btns = Object.keys(PERM_BTN)
+    .filter((k) => owner || (sub && u.perms?.[k] === true))
+    .map((k) => PERM_BTN[k]);
+  if (owner) btns.push(ABTN.subs);
+  const rows = [];
+  for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
+  rows.push([ABTN.back]);
+  return Markup.keyboard(rows.map((r) => r.map(kbBtn))).resize();
+}
 
 async function needUser(ctx) {
   const u = await getUser(ctx.from.id);
@@ -290,17 +329,17 @@ const safe = (fn) => async (ctx, next) => {
   }
 };
 
-const adminOnly = (fn) =>
+const adminOnly = (fn, perm) =>
   safe(async (ctx, next) => {
-    if (!(await isAdmin(ctx.from.id))) {
+    if (!(await can(ctx.from.id, perm))) {
       return ctx.reply("❌ Unknown command.", await userKb(ctx.from.id));
     }
     return fn(ctx, next);
   });
 
-const adminCb = (fn) =>
+const adminCb = (fn, perm) =>
   safe(async (ctx, next) => {
-    if (!(await isAdmin(ctx.from.id))) {
+    if (!(await can(ctx.from.id, perm))) {
       return ctx.answerCbQuery("❌ Unknown command.", { show_alert: true });
     }
     return fn(ctx, next);
@@ -337,22 +376,27 @@ function taskState(t) {
   return "open";
 }
 const stateEmoji = { open: "🟢", upcoming: "🟡", closed: "🔴" };
+const stateText = { open: "🟢 চলছে (Open)", upcoming: "🟡 এখনো শুরু হয়নি", closed: "🔴 শেষ (Closed)" };
 
-async function fetchOpenTasks() {
+// ইউজারের জন্য: চলমান + আসন্ন + সম্প্রতি শেষ হওয়া (Closed দেখাবে)
+async function fetchTasks() {
   const snap = await db.collection("tasks").where("active", "==", true).get();
   const now = Date.now();
+  const keep = CLOSED_SHOW_DAYS * 86400000;
   return snap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
     .filter((t) => {
       const e = toDate(t.endTime);
-      return !e || e.getTime() > now;
+      return !e || now - e.getTime() < keep;
     })
     .sort((a, b) => (toDate(b.createdAt)?.getTime() || 0) - (toDate(a.createdAt)?.getTime() || 0));
 }
+const fetchOpenTasks = async () => (await fetchTasks()).filter((t) => taskState(t) === "open");
 
 function taskText(t) {
   const ms = [...(t.milestones || [])].sort((a, b) => a.target - b.target);
-  let s = `📋 <b>${esc(t.title)}</b>\n\n${esc(t.description || "")}\n\n💰 <b>Rate:</b> ৳${money(t.pricePerAccount)}/account\n`;
+  const st = taskState(t);
+  let s = `${hd("📋", esc(t.title))}\n${stateText[st]}\n\n${esc(t.description || "")}\n\n💰 <b>Rate:</b> ৳${money(t.pricePerAccount)}/account\n`;
   if (ms.length) {
     s += `🔥 <b>Milestones:</b>\n${ms.map((m) => `  • ${m.target}+ = ৳${money(m.price)}`).join("\n")}\n`;
   }
@@ -502,6 +546,40 @@ function rowKeyOf(task, item, cells) {
 }
 
 /* ------------------------------------------------------------------ */
+/*  🌐 LANGUAGE                                                        */
+/* ------------------------------------------------------------------ */
+const I18N = createI18n({ db, labels: ALL_LABELS });
+
+function langKb() {
+  const btns = LANGS.map(([code, flag, name]) => ib(`${NT}${flag} ${name}`, `lang:${code}`, code === "bn" || code === "en" ? "success" : "primary"));
+  const rows = [];
+  for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
+  return Markup.inlineKeyboard(rows);
+}
+const sendLangPicker = (ctx) =>
+  ctx.reply(`${NT}🌐 <b>Choose your language · ভাষা বেছে নিন</b>\n\n<i>Menu, buttons & messages will change to your language.</i>`, kbx(langKb()));
+
+async function cmdLanguage(ctx) {
+  if (!(await needUser(ctx))) return;
+  return sendLangPicker(ctx);
+}
+
+bot.action(
+  /^lang:([a-z]{2})$/,
+  safe(async (ctx) => {
+    const code = ctx.match[1];
+    if (!LANG_CODES.has(code)) return ctx.answerCbQuery();
+    const u = await getUser(ctx.from.id);
+    if (!u) return ctx.answerCbQuery("/start", { show_alert: true });
+    await userRef(ctx.from.id).update({ lang: code });
+    I18N.setLang(ctx.from.id, code);
+    await ctx.answerCbQuery("✅").catch(() => {});
+    await ctx.deleteMessage().catch(() => {});
+    return ctx.reply("✅ ভাষা সেট হয়েছে।\n\n📱 <b>মেইন মেনু</b>", await userKb(ctx.from.id));
+  })
+);
+
+/* ------------------------------------------------------------------ */
 /*  GLOBAL MIDDLEWARE                                                  */
 /* ------------------------------------------------------------------ */
 const screens = new Map();
@@ -519,6 +597,10 @@ async function wipeScreens(ctx) {
   await Promise.all(ids.map((mid) => ctx.telegram.deleteMessage(chatId, mid).catch(() => {})));
 }
 
+// ১) ভাষা: অনুবাদ করা মেনু বাটন চাপলে আসল বাটন হিসেবে চেনা (সবার আগে)
+bot.use(I18N.middleware);
+
+// ২) screen cleaner
 bot.use(async (ctx, next) => {
   if (ctx.chat && ctx.chat.type !== "private") return;
   const t = ctx.message?.text;
@@ -564,8 +646,6 @@ bot.use(async (ctx, next) => {
 async function cmdStart(ctx) {
   const f = ctx.from;
   let u = await getUser(f.id);
-  // ⚠️ Telegraf-এ ctx.startPayload শুধু bot.start() দিলে সেট হয়; bot.command("start") দিলে ফাঁকা থাকে।
-  // তাই মেসেজ থেকে নিজেই payload পড়ছি — এতেই আগে রেফার গণনা হচ্ছিল না।
   const payload = String(ctx.startPayload || (ctx.message?.text || "").trim().split(/\s+/)[1] || "").trim();
 
   if (!u) {
@@ -579,7 +659,6 @@ async function cmdStart(ctx) {
     let referrerId = null;
     if (payload) {
       if (/^ref_\d+$/i.test(payload)) {
-        // পুরনো Number bot-এর লিংক: ?start=ref_<telegramId>
         const rid = payload.slice(4);
         if (rid !== String(f.id) && (await userRef(rid).get()).exists) referrerId = rid;
       } else {
@@ -624,10 +703,11 @@ async function cmdStart(ctx) {
         await dm(referrerId, `🎉 <b>নতুন রেফার!</b>\n\nআপনার লিংক দিয়ে <b>${esc(doc.username)}</b> বটে জয়েন করেছে।`);
       }
 
-      return ctx.reply(
-        `🎉 <b>স্বাগতম ADQ Income Zone-এ!</b>\n\n👤 নাম: ${esc(doc.username)}\n🆔 আপনার UID (Telegram ID): <code>${f.id}</code>\n🎁 Refer Code: <code>${code}</code>\n\n✅ অ্যাকাউন্ট তৈরি হয়েছে!\n"Task Submit" বাটন থেকে আয় শুরু করুন।\n📱 OTP থেকে আয় করতে "NUMBER PANEL" ব্যবহার করুন।`,
+      await ctx.reply(
+        `${hd("🎉", "স্বাগতম ADQ Income Zone-এ!")}\n👤 নাম: <b>${esc(doc.username)}</b>\n🆔 UID: <code>${f.id}</code>\n🎁 Refer Code: <code>${code}</code>\n\n<blockquote>✅ অ্যাকাউন্ট তৈরি হয়েছে!\n📋 "Task Submit" থেকে আয় শুরু করুন।\n📱 OTP থেকে আয় করতে "NUMBER PANEL" ব্যবহার করুন।</blockquote>`,
         await userKb(f.id)
       );
+      return sendLangPicker(ctx); // নতুন ইউজার প্রথমেই ভাষা বেছে নিতে পারবে (পরে 🌐 Language বাটনেও পাবে)
     } catch (e) {
       if (e.code !== 6) throw e;
       u = await getUser(f.id);
@@ -637,7 +717,7 @@ async function cmdStart(ctx) {
     ? "ℹ️ আপনার অ্যাকাউন্ট আগে থেকেই আছে, তাই এই রেফার লিংকে কাউন্ট হয়নি (শুধু একদম নতুন ইউজার কাউন্ট হয়)।\n\n"
     : "";
   return ctx.reply(
-    `${note}👋 <b>স্বাগতম ${esc(u.username)}!</b>\n\n💰 Balance: ${tk(u.balance)}\n📱 OTP Balance: ${tk(u.otpBalance)}\n🟢 Good: ${u.totalGood || 0}  🔴 Bad: ${u.totalBad || 0}  🟡 Pending: ${u.totalPending || 0}`,
+    `${note}${hd("👋", `স্বাগতম ${esc(u.username)}!`)}\n💰 Balance: <b>${tk(u.balance)}</b>\n📱 OTP Balance: <b>${tk(u.otpBalance)}</b>\n\n🟢 Good: <b>${u.totalGood || 0}</b>   🔴 Bad: <b>${u.totalBad || 0}</b>   🟡 Pending: <b>${u.totalPending || 0}</b>`,
     await userKb(f.id)
   );
 }
@@ -649,21 +729,24 @@ async function cmdMenu(ctx) {
 /* ------------------------------------------------------------------ */
 /*  USER FEATURES                                                      */
 /* ------------------------------------------------------------------ */
+const platformsKb = (tasks) => {
+  const platforms = [...new Set(tasks.map((t) => t.platform || "Other"))];
+  return Markup.inlineKeyboard(platforms.map((p) => [ib(`📱 ${p}`, `task_plat:${p}`)]));
+};
+const TASK_LIST_HEAD = `${hd("📋", "Available Services")}\nকোন সার্ভিসের টাস্ক দেখতে চান? নিচের বাটন থেকে সিলেক্ট করুন:`;
+
 async function cmdTasks(ctx) {
   if (!(await needUser(ctx))) return;
-  const tasks = await fetchOpenTasks();
+  const tasks = await fetchTasks();
   if (!tasks.length) return ctx.reply("📭 এখন কোনো task নেই।");
-
-  const platforms = [...new Set(tasks.map((t) => t.platform || "Other"))];
-  const kb = Markup.inlineKeyboard(platforms.map((p) => [ib(`📱 ${p}`, `task_plat:${p}`)]));
-  return ctx.reply("📋 <b>Available Services</b>\n\nকোন সার্ভিসের টাস্ক দেখতে চান? নিচের বাটন থেকে সিলেক্ট করুন:", kbx(kb));
+  return ctx.reply(TASK_LIST_HEAD, kbx(platformsKb(tasks)));
 }
 
 async function cmdBalance(ctx) {
   const u = await needUser(ctx);
   if (!u) return;
   return ctx.reply(
-    `💰 <b>ব্যালেন্স</b>\n\nTask Balance: <b>${tk(u.balance)}</b>\n📱 OTP Balance: <b>${tk(u.otpBalance)}</b> (OTP: ${u.otpCount || 0})\n\n🟢 Good: ${u.totalGood || 0}\n🔴 Bad: ${u.totalBad || 0}\n🟡 Pending: ${u.totalPending || 0}`,
+    `${hd("💰", "ব্যালেন্স")}\nTask Balance: <b>${tk(u.balance)}</b>\n📱 OTP Balance: <b>${tk(u.otpBalance)}</b> (OTP: ${u.otpCount || 0})\n\n🟢 Good: ${u.totalGood || 0}\n🔴 Bad: ${u.totalBad || 0}\n🟡 Pending: ${u.totalPending || 0}`,
     { parse_mode: "HTML" }
   );
 }
@@ -687,7 +770,7 @@ async function getWdConfig() {
     maxWithdraw: Number(d.maxWithdraw ?? 50000),
     masterOn,
     anyMethod,
-    withdrawEnabled: masterOn && anyMethod, // মূল সুইচ ON এবং কমপক্ষে ১টা method ON হলেই withdraw চালু
+    withdrawEnabled: masterOn && anyMethod,
     methods,
   };
 }
@@ -714,30 +797,30 @@ async function cmdWithdraw(ctx) {
   if (!on.length) return ctx.reply("🔴 এখন কোনো payment method চালু নেই।");
   const rows = on.map((m) => {
     const n = u.wallets?.[m]?.number;
-    return [ib(n ? `${METHODS[m]} — ${n}` : `${METHODS[m]} — নম্বর সেট করুন`, `wd_pick:${m}`, "primary")];
+    return [ib(n ? `${NT}${METHODS[m]} — ${n}` : `${METHODS[m]} — নম্বর সেট করুন`, `wd_pick:${m}`, "primary")];
   });
   rows.push([ib("Cancel", "wd_no", "danger")]);
   return ctx.reply(
-    `💸 <b>Withdraw (Task Balance)</b>\n\n💰 Balance: ${tk(bal)}\n📉 Min: ${tk(cfg.minWithdraw)}\n\nকোন method-এ তুলবেন? নম্বর সেট না থাকলে এখানেই সেট করতে পারবেন।\n<i>OTP Balance তুলতে NUMBER PANEL → OTP Withdraw ব্যবহার করুন।</i>`,
+    `${hd("💸", "Withdraw (Task Balance)")}\n💰 Balance: <b>${tk(bal)}</b>\n📉 Min: ${tk(cfg.minWithdraw)}\n\nকোন method-এ তুলবেন? নম্বর সেট না থাকলে এখানেই সেট করতে পারবেন।\n<i>OTP Balance তুলতে NUMBER PANEL → OTP Withdraw ব্যবহার করুন।</i>`,
     kbx(Markup.inlineKeyboard(rows))
   );
 }
 
 async function cmdLeaderboard(ctx) {
   const snap = await db.collection("users").orderBy("totalGood", "desc").limit(40).get();
-  const rows = snap.docs.map((d) => d.data()).filter((u) => u.role !== "admin").slice(0, 20);
+  const rows = snap.docs.map((d) => d.data()).filter((u) => u.role !== "admin" && u.role !== "subadmin").slice(0, 20);
   if (!rows.length) return ctx.reply("📭 এখনো কেউ নেই।");
   const medals = ["🥇", "🥈", "🥉"];
   const lines = rows.map(
     (u, i) => `${medals[i] || `${i + 1}.`} ${esc(u.username)} — 🟢 ${u.totalGood || 0}`
   );
-  return ctx.reply(`🏆 <b>Top 20</b>\n\n${lines.join("\n")}\n\n<i>OTP Leaderboard: NUMBER PANEL → Leaderboard</i>`, { parse_mode: "HTML" });
+  return ctx.reply(`${hd("🏆", "Top 20")}\n${lines.join("\n")}\n\n<i>OTP Leaderboard: NUMBER PANEL → Leaderboard</i>`, { parse_mode: "HTML" });
 }
 
 async function cmdProfile(ctx) {
   const u = await needUser(ctx);
   if (!u) return;
-  let s = `👤 <b>প্রোফাইল</b>\n\n👤 নাম: ${esc(u.username)}\n🆔 UID: <code>${u.telegramId ?? u.id}</code>\n💰 Task Balance: ${tk(u.balance)}\n📱 OTP Balance: ${tk(u.otpBalance)} (OTP: ${u.otpCount || 0})\n🟢 Good: ${u.totalGood || 0}  🔴 Bad: ${u.totalBad || 0}\n🎁 Refer Code: <code>${esc(u.myReferCode)}</code>\n📅 জয়েন: ${fmtDate(u.createdAt)}`;
+  let s = `${hd("👤", "প্রোফাইল")}\n👤 নাম: <b>${esc(u.username)}</b>\n🆔 UID: <code>${u.telegramId ?? u.id}</code>\n\n💰 Task Balance: <b>${tk(u.balance)}</b>\n📱 OTP Balance: <b>${tk(u.otpBalance)}</b> (OTP: ${u.otpCount || 0})\n🟢 Good: ${u.totalGood || 0}   🔴 Bad: ${u.totalBad || 0}\n\n🎁 Refer Code: <code>${esc(u.myReferCode)}</code>\n📅 জয়েন: ${fmtDate(u.createdAt)}`;
   if (u.customBadge) s += `\n🎖️ Badge: ${esc(u.customBadge)}`;
   return ctx.reply(s, { parse_mode: "HTML" });
 }
@@ -746,7 +829,7 @@ async function cmdHistory(ctx) {
   const u = await needUser(ctx);
   if (!u) return;
   return ctx.reply(
-    `📜 <b>History</b>\n\n✅ TOTAL GOOD = ${u.totalGood || 0}\n❌ TOTAL BAD = ${u.totalBad || 0}\n⏳ TOTAL PENDING = ${u.totalPending || 0}\n\n📱 TOTAL OTP = ${u.otpCount || 0}\n<i>OTP হিস্ট্রি: NUMBER PANEL → History</i>`,
+    `${hd("📜", "History")}\n✅ TOTAL GOOD = ${u.totalGood || 0}\n❌ TOTAL BAD = ${u.totalBad || 0}\n⏳ TOTAL PENDING = ${u.totalPending || 0}\n\n📱 TOTAL OTP = ${u.otpCount || 0}\n<i>OTP হিস্ট্রি: NUMBER PANEL → History</i>`,
     { parse_mode: "HTML" }
   );
 }
@@ -761,7 +844,7 @@ async function cmdRefer(ctx) {
   const link = `https://t.me/${botName}?start=${u.myReferCode}`;
 
   return ctx.reply(
-    `🎁 <b>Refer &amp; Earn</b>\n\n🔗 <b>Refer Link:</b>\n<code>${link}</code>\n\n👥 Total Refer: ${u.referCount || 0} জন\n📈 Task Commission Rate: <b>${rate}%</b>\n💰 Total Task Commission: ${tk(u.totalReferEarning)}\n📱 OTP Commission: <b>৳${otpComm}</b> প্রতি OTP-তে\n💰 Total OTP Commission: ${tk(u.otpReferEarning)}\n\n<i>বন্ধুকে আপনার লিংক দিন — সে Good Account দিলে বা OTP নিলে আপনি কমিশন পাবেন!</i>`,
+    `${hd("🎁", "Refer &amp; Earn")}\n🔗 <b>Refer Link:</b>\n<code>${link}</code>\n\n👥 Total Refer: <b>${u.referCount || 0}</b> জন\n📈 Task Commission Rate: <b>${rate}%</b>\n💰 Total Task Commission: ${tk(u.totalReferEarning)}\n📱 OTP Commission: <b>৳${otpComm}</b> প্রতি OTP-তে\n💰 Total OTP Commission: ${tk(u.otpReferEarning)}\n\n<blockquote>বন্ধুকে আপনার লিংক দিন — সে Good Account দিলে বা OTP নিলে আপনি কমিশন পাবেন!</blockquote>`,
     { parse_mode: "HTML", disable_web_page_preview: true }
   );
 }
@@ -775,14 +858,14 @@ async function cmdWallet(ctx) {
   if (!lines.length) {
     return ctx.reply("💳 কোনো wallet নেই।\n\n/setwallet bkash 01XXXXXXXXX");
   }
-  return ctx.reply(`💳 <b>আপনার Wallets</b>\n\n${lines.join("\n")}\n\n🔄 আপডেট: /setwallet &lt;method&gt; &lt;number&gt;`, {
+  return ctx.reply(`${hd("💳", "আপনার Wallets")}\n${lines.join("\n")}\n\n🔄 আপডেট: /setwallet &lt;method&gt; &lt;number&gt;`, {
     parse_mode: "HTML",
   });
 }
 
 async function cmdHelp(ctx) {
   return ctx.reply(
-    "❓ <b>সাহায্য</b>\n\n🚀 /start — অ্যাকাউন্ট তৈরি\n📱 /menu — মেইন মেনু\n📋 /tasks — টাস্ক লিস্ট\n💰 /balance — ব্যালেন্স\n💸 /withdraw — টাকা তোলা\n📜 /history — হিস্টোরি\n🏆 /leaderboard — টপ\n👤 /profile — প্রোফাইল\n🎁 /refer — রেফার\n📱 /number — Number Panel (OTP থেকে আয়)",
+    `${hd("❓", "সাহায্য")}\n🚀 /start — অ্যাকাউন্ট তৈরি\n📱 /menu — মেইন মেনু\n📋 /tasks — টাস্ক লিস্ট\n💰 /balance — ব্যালেন্স\n💸 /withdraw — টাকা তোলা\n📜 /history — হিস্টোরি\n🏆 /leaderboard — টপ\n👤 /profile — প্রোফাইল\n🎁 /refer — রেফার\n📱 /number — Number Panel (OTP থেকে আয়)\n🌐 /language — ভাষা পরিবর্তন`,
     { parse_mode: "HTML" }
   );
 }
@@ -812,8 +895,11 @@ async function cmdSetWallet(ctx) {
 /* ------------------------------------------------------------------ */
 const NP = createNumberPanel({
   bot, db, FieldValue, Timestamp, Markup, ib, kbx, edit, esc, tk, round2, bn2en, METHODS,
-  userRef, getUser, needUser, isAdmin, getWdConfig, normAccount, accountPrompt,
-  setSession, clearSession, getSession, safe, adminOnly, adminCb, adminLabel: ABTN.otp, commitOps, dm,
+  userRef, getUser, needUser, isAdmin: (id) => can(id, "otp"), getWdConfig, normAccount, accountPrompt,
+  setSession, clearSession, getSession, safe,
+  adminOnly: (fn) => adminOnly(fn, "otp"),
+  adminCb: (fn) => adminCb(fn, "otp"),
+  adminLabel: ABTN.otp, commitOps, dm,
 });
 
 const USER_ROUTES = [
@@ -827,6 +913,7 @@ const USER_ROUTES = [
   ["history", BTN.history, cmdHistory],
   ["refer", BTN.refer, cmdRefer],
   ["number", BTN.number, (ctx) => NP.open(ctx)],
+  ["language", BTN.lang, cmdLanguage],
   ["wallet", null, cmdWallet],
   ["help", null, cmdHelp],
 ];
@@ -837,25 +924,27 @@ for (const [cmd, label, fn] of USER_ROUTES) {
 bot.command("setwallet", safe(cmdSetWallet));
 
 /* ------------------------------------------------------------------ */
-/*  TASK CALLBACKS                                                     */
+/*  TASK CALLBACKS (ইউজার) — শেষ হওয়া task "Closed" দেখায়              */
 /* ------------------------------------------------------------------ */
 bot.action(
   /^task_plat:(.+)$/,
   safe(async (ctx) => {
     await ctx.answerCbQuery();
     const platform = ctx.match[1];
-    const tasks = await fetchOpenTasks();
+    const tasks = await fetchTasks();
     const platTasks = tasks.filter((t) => (t.platform || "Other") === platform);
 
     if (!platTasks.length) {
       return edit(ctx, "📭 এই সার্ভিসে এখন কোনো task নেই।", Markup.inlineKeyboard([[ib("⬅️ Back", "tasks:back", "danger")]]));
     }
 
-    const rows = platTasks
-      .slice(0, 50)
-      .map((t) => [ib(`${String(t.title || "").slice(0, 25)} — ৳${money(t.pricePerAccount)}`, `task:${t.id}`)]);
+    const rows = platTasks.slice(0, 50).map((t) => {
+      const st = taskState(t);
+      const tag = st === "closed" ? " · Closed" : st === "upcoming" ? " · Soon" : "";
+      return [ib(`${stateEmoji[st]} ${String(t.title || "").slice(0, 22)} — ৳${money(t.pricePerAccount)}${tag}`, `task:${t.id}`, st === "open" ? "success" : st === "closed" ? "danger" : "primary")];
+    });
     rows.push([ib("⬅️ Back", "tasks:back", "danger")]);
-    return edit(ctx, `📋 <b>${esc(platform)} Tasks</b>\n\nনিচের বাটন থেকে টাস্ক সিলেক্ট করুন:`, Markup.inlineKeyboard(rows));
+    return edit(ctx, `${hd("📋", `${esc(platform)} Tasks`)}\nনিচের বাটন থেকে টাস্ক সিলেক্ট করুন:`, Markup.inlineKeyboard(rows));
   })
 );
 
@@ -866,8 +955,9 @@ bot.action(
     const snap = await db.collection("tasks").doc(ctx.match[1]).get();
     if (!snap.exists) return ctx.reply("❌ টাস্কটি পাওয়া যায়নি।");
     const t = { id: snap.id, ...snap.data() };
+    const st = taskState(t);
     const kb = Markup.inlineKeyboard([
-      [ib("Submit File", `sub:${t.id}`, "success")],
+      [st === "open" ? ib("Submit File", `sub:${t.id}`, "success") : ib(st === "upcoming" ? "⏳ Not started" : "🔴 Closed", `sub:${t.id}`, "danger")],
       [ib("⬅️ Back", `task_plat:${t.platform || "Other"}`, "danger")],
     ]);
     return edit(ctx, taskText(t), kb);
@@ -878,11 +968,9 @@ bot.action(
   "tasks:back",
   safe(async (ctx) => {
     await ctx.answerCbQuery();
-    const tasks = await fetchOpenTasks();
+    const tasks = await fetchTasks();
     if (!tasks.length) return edit(ctx, "📭 এখন কোনো task নেই।");
-    const platforms = [...new Set(tasks.map((t) => t.platform || "Other"))];
-    const kb = Markup.inlineKeyboard(platforms.map((p) => [ib(`📱 ${p}`, `task_plat:${p}`)]));
-    return edit(ctx, "📋 <b>Available Services</b>\n\nকোন সার্ভিসের টাস্ক দেখতে চান? নিচের বাটন থেকে সিলেক্ট করুন:", kb);
+    return edit(ctx, TASK_LIST_HEAD, platformsKb(tasks));
   })
 );
 
@@ -905,7 +993,7 @@ bot.action(
     const fields = t.fields?.length ? t.fields : DEFAULT_FIELDS;
     const fmt = fields.map((f) => f.label || f.key).join(" | ");
     return ctx.reply(
-      `📤 <b>Submit File</b>\n\n📋 Task: ${esc(t.title)}\n💰 Rate: ৳${money(t.pricePerAccount)}/account\n\n📊 Format:\n<code>${esc(fmt)}</code>\n\n📎 Excel (.xlsx/.xls), CSV, বা TXT file পাঠান।\nপ্রতি রো = ১ অ্যাকাউন্ট\n\n❌ বাতিল: /menu`,
+      `${hd("📤", "Submit File")}\n📋 Task: <b>${esc(t.title)}</b>\n💰 Rate: ৳${money(t.pricePerAccount)}/account\n\n📊 Format:\n<code>${esc(fmt)}</code>\n\n📎 Excel (.xlsx/.xls), CSV, বা TXT file পাঠান।\nপ্রতি রো = ১ অ্যাকাউন্ট\n\n❌ বাতিল: /menu`,
       { parse_mode: "HTML" }
     );
   })
@@ -1006,7 +1094,6 @@ async function submitFile(ctx, session) {
       return ctx.reply("❌ ফাইলে কোনো valid রো পাওয়া যায়নি।");
     }
 
-    // dedup (against DB + inside the file)
     const exQ = db.collection("submissions").where("taskId", "==", task.id);
     const existing = Array.isArray(task.dupKeys) && task.dupKeys.length ? await exQ.get() : await exQ.select("allCells").get();
     const seen = new Set();
@@ -1057,11 +1144,11 @@ async function submitFile(ctx, session) {
     clearInterval(progressInterval);
     await ctx.telegram.editMessageText(ctx.chat.id, progressMsg.message_id, undefined, `✅ ফাইল সফলভাবে সাবমিট হয়েছে! 100%`);
 
-    let msg = `✅ <b>File Submit সম্পন্ন!</b>\n\n📋 Task: ${esc(task.title)}\n📄 ফাইল: ${esc(filename)}\n\n🟢 Submit হয়েছে: ${okCount}\n🔴 Duplicate বাদ: ${dupCount}`;
+    let msg = `${hd("✅", "File Submit সম্পন্ন!")}\n📋 Task: <b>${esc(task.title)}</b>\n📄 ফাইল: ${esc(filename)}\n\n🟢 Submit হয়েছে: <b>${okCount}</b>\n🔴 Duplicate বাদ: ${dupCount}`;
     if (blank) msg += `\n⚪ ফাঁকা রো বাদ: ${blank}`;
     if (invalid) msg += `\n⚠️ UID নেই (বাদ): ${invalid}`;
     msg += "\n\n🟡 Admin রেজাল্ট প্রসেস করবেন।";
-    return ctx.reply(msg, await userKb(ctx.from.id));
+    return ctx.reply(msg, { parse_mode: "HTML", ...(await userKb(ctx.from.id)) });
   } catch (err) {
     console.error("Submit error:", err);
     try {
@@ -1078,7 +1165,7 @@ async function submitFile(ctx, session) {
 /*  WITHDRAW CALLBACKS (Task Balance)                                  */
 /* ------------------------------------------------------------------ */
 const wdAmountText = (method, account, cfg, bal) =>
-  `💳 <b>${METHODS[method]}</b> — <code>${esc(account)}</code>\n\n💰 Balance: ${tk(bal)}\n📉 Min: ${tk(cfg.minWithdraw)}  📈 Max: ${tk(cfg.maxWithdraw)}\n\nকত টাকা তুলবেন? (শুধু সংখ্যা):`;
+  `${hd("💳", METHODS[method])}\n📱 <code>${esc(account)}</code>\n\n💰 Balance: <b>${tk(bal)}</b>\n📉 Min: ${tk(cfg.minWithdraw)}  📈 Max: ${tk(cfg.maxWithdraw)}\n\nকত টাকা তুলবেন? (শুধু সংখ্যা):`;
 const wdAmountKb = (method) =>
   Markup.inlineKeyboard([[ib("✏️ নম্বর বদলান", `wd_chg:${method}`), ib("Cancel", "wd_no", "danger")]]);
 
@@ -1098,7 +1185,7 @@ bot.action(
       return edit(ctx, wdAmountText(method, account, cfg, Number(u.balance) || 0), wdAmountKb(method));
     }
     await setSession(ctx.from.id, { action: "wd_account", method });
-    return edit(ctx, `💳 <b>${METHODS[method]}</b>\n\n${accountPrompt(method)}`, Markup.inlineKeyboard([[ib("Cancel", "wd_no", "danger")]]));
+    return edit(ctx, `${hd("💳", METHODS[method])}\n${accountPrompt(method)}`, Markup.inlineKeyboard([[ib("Cancel", "wd_no", "danger")]]));
   })
 );
 
@@ -1109,7 +1196,7 @@ bot.action(
     if (!METHODS[method]) return ctx.answerCbQuery("❌ method সঠিক নয়।", { show_alert: true });
     await ctx.answerCbQuery();
     await setSession(ctx.from.id, { action: "wd_account", method });
-    return edit(ctx, `✏️ <b>${METHODS[method]}</b> — নতুন নম্বর\n\n${accountPrompt(method)}`, Markup.inlineKeyboard([[ib("Cancel", "wd_no", "danger")]]));
+    return edit(ctx, `${hd("✏️", METHODS[method])}\nনতুন নম্বর\n\n${accountPrompt(method)}`, Markup.inlineKeyboard([[ib("Cancel", "wd_no", "danger")]]));
   })
 );
 
@@ -1155,7 +1242,7 @@ bot.action(
     }
     return edit(
       ctx,
-      `✅ <b>Withdraw Submitted</b>\n\n💰 ${tk(amount)}\n💳 ${method.toUpperCase()}\n📱 <code>${esc(account)}</code>\n\n🟡 Admin approve করার অপেক্ষায়।`
+      `${hd("✅", "Withdraw Submitted")}\n💰 ${tk(amount)}\n💳 ${method.toUpperCase()}\n📱 <code>${esc(account)}</code>\n\n🟡 Admin approve করার অপেক্ষায়।`
     );
   })
 );
@@ -1170,25 +1257,14 @@ bot.action(
 );
 
 /* ------------------------------------------------------------------ */
-/*  ADMIN PANEL                                                        */
+/*  ADMIN PANEL (মূল Admin + Sub Admin)                                */
 /* ------------------------------------------------------------------ */
-bot.command(
-  "adqincomezone",
-  safe(async (ctx) => {
-    if (!(await isAdmin(ctx.from.id))) return ctx.reply("❌ Unknown command.", await userKb(ctx.from.id));
-    return ctx.reply("🛠️ <b>Admin Panel</b>", kbx(adminMenu));
-  })
-);
-
-bot.hears(
-  ABTN.panel,
-  safe(async (ctx) => {
-    if (!(await isAdmin(ctx.from.id))) {
-      return ctx.reply("❌ Unknown command.", await userKb(ctx.from.id));
-    }
-    return ctx.reply("🛠️ <b>Admin Panel</b>", kbx(adminMenu));
-  })
-);
+const openAdminPanel = async (ctx) => {
+  if (!(await isStaff(ctx.from.id))) return ctx.reply("❌ Unknown command.", await userKb(ctx.from.id));
+  return ctx.reply(`${hd("🛠️", "Admin Panel")}\nআপনার অনুমতি অনুযায়ী বাটন নিচে দেখানো হচ্ছে।`, kbx(await adminMenuFor(ctx.from.id)));
+};
+bot.command("adqincomezone", safe(openAdminPanel));
+bot.hears(ABTN.panel, safe(openAdminPanel));
 
 bot.hears(
   ABTN.back,
@@ -1209,10 +1285,10 @@ bot.hears(
     const total = balSnap.docs.reduce((s, d) => s + (Number(d.get("balance")) || 0), 0);
     const otpTotal = balSnap.docs.reduce((s, d) => s + (Number(d.get("otpBalance")) || 0), 0);
     return ctx.reply(
-      `📊 <b>Admin Stats</b>\n\n🎯 Active Tasks: ${tasks.length}\n👥 Users: ${usersCnt.data().count}\n🟡 Pending Subs: ${subsCnt.data().count}\n🟡 Pending Withdrawals: ${wdCnt.data().count}\n\n💰 Total Task Balance: ${tk(total)}\n📱 Total OTP Balance: ${tk(otpTotal)}`,
+      `${hd("📊", "Admin Stats")}\n🎯 Active Tasks: <b>${tasks.length}</b>\n👥 Users: <b>${usersCnt.data().count}</b>\n🟡 Pending Subs: <b>${subsCnt.data().count}</b>\n🟡 Pending Withdrawals: <b>${wdCnt.data().count}</b>\n\n💰 Total Task Balance: ${tk(total)}\n📱 Total OTP Balance: ${tk(otpTotal)}`,
       { parse_mode: "HTML" }
     );
-  })
+  }, "stats")
 );
 
 /* ---- Users ---- */
@@ -1225,8 +1301,8 @@ bot.hears(
       const u = d.data();
       return `${i + 1}. ${esc(u.username)} — 🟢 ${u.totalGood || 0} • ${tk(u.balance)} • 📱 ${tk(u.otpBalance)}`;
     });
-    return sendLong(ctx, `👥 <b>Top 20 Users</b>\n\n${lines.join("\n")}`);
-  })
+    return sendLong(ctx, `${hd("👥", "Top 20 Users")}\n${lines.join("\n")}`);
+  }, "users")
 );
 
 const totalsBlock = (submit, good, bad, earn) =>
@@ -1249,7 +1325,6 @@ function subValues(sub, fields) {
   });
 }
 
-/* ---- pending files grouped by task ---- */
 async function pendingFilesByTask() {
   const snap = await db.collection("submitted_files").where("status", "==", "pending").get();
   const groups = new Map();
@@ -1275,17 +1350,16 @@ bot.hears(
       const users = new Set(g.files.map((f) => f.userId)).size;
       list += `\n📋 <b>${esc(g.title)}</b>\n   👥 ${users} জন • 📄 ${g.files.length} ফাইল • ${rows} submissions\n   📅 ${dateRange(g.files)}\n`;
     }
-    const msg = `📥 <b>All Pending Files</b>\n\nমোট ${total}টি ফাইল (${groups.length}টা task)\n\n${totalsBlock(allRows, 0, 0, 0)}\n━━━━━━━━━━━━━━${list}`;
+    const msg = `${hd("📥", "All Pending Files")}\nমোট ${total}টি ফাইল (${groups.length}টা task)\n\n${totalsBlock(allRows, 0, 0, 0)}\n${HDR}${list}`;
     const kb = Markup.inlineKeyboard(
       groups.slice(0, 50).map((g) => [
-        ib(`${String(g.title || "").slice(0, 30)} (${g.files.length} files)`, `af_task:${g.taskId}`, "danger"),
+        ib(`${NT}${String(g.title || "").slice(0, 30)} (${g.files.length} files)`, `af_task:${g.taskId}`, "danger"),
       ])
     );
     return ctx.reply(msg.slice(0, 4000), kbx(kb));
-  })
+  }, "files")
 );
 
-// এক ইউজারের সব ফাইল এক লাইনে গ্রুপ হয়ে দেখাবে
 bot.action(
   /^af_task:(.+)$/,
   adminCb(async (ctx) => {
@@ -1314,7 +1388,7 @@ bot.action(
     const shown = usersList.slice(0, 30);
     const allRows = files.reduce((x, f) => x + (Number(f.rowCount) || 0), 0);
 
-    let msg = `📥 <b>${esc(files[0].taskTitle)}</b>\n📅 ${dateRange(files)}\n\n${totalsBlock(allRows, 0, 0, 0)}\n━━━━━━━━━━━━━━\n`;
+    let msg = `${hd("📥", esc(files[0].taskTitle))}\n📅 ${dateRange(files)}\n\n${totalsBlock(allRows, 0, 0, 0)}\n${HDR}\n`;
     shown.forEach((u, i) => {
       msg += `\n${i + 1}. 👤 <b>${esc(u.username)}</b>\n   📄 ${u.count} ফাইল • 📊 ${u.rows} rows\n   🕐 ${fmtDate(u.last)}\n`;
     });
@@ -1324,7 +1398,7 @@ bot.action(
       [ib("Process Good File", `pb_start:${taskId}`, "success")],
     ]);
     return edit(ctx, msg.slice(0, 4000), kb);
-  })
+  }, "files")
 );
 
 bot.action(
@@ -1396,7 +1470,7 @@ bot.action(
       console.error("af_dl failed:", e);
       return ctx.reply(`⚠️ ফাইল বানানো/পাঠানো যায়নি: ${e.message}`);
     }
-  })
+  }, "files")
 );
 
 /* ---- Process Good ---- */
@@ -1407,11 +1481,11 @@ bot.hears(
     if (!total) return ctx.reply("📭 কোনো pending file নেই।");
     const kb = Markup.inlineKeyboard(
       groups.slice(0, 50).map((g) => [
-        ib(`${String(g.title || "").slice(0, 30)} (${g.files.length})`, `pb_start:${g.taskId}`, "primary"),
+        ib(`${NT}${String(g.title || "").slice(0, 30)} (${g.files.length})`, `pb_start:${g.taskId}`, "primary"),
       ])
     );
-    return ctx.reply("🎯 <b>Process Good</b>\n\nকোন task-এর good file প্রসেস করবেন?", kbx(kb));
-  })
+    return ctx.reply(`${hd("🎯", "Process Good")}\nকোন task-এর good file প্রসেস করবেন?`, kbx(kb));
+  }, "process")
 );
 
 bot.action(
@@ -1421,9 +1495,9 @@ bot.action(
     await setSession(ctx.from.id, { action: "pb_wait_file", taskId: ctx.match[1] });
     return edit(
       ctx,
-      "🎯 <b>Process Good File</b>\n\n📤 এখন good file পাঠান।\n\n📋 ফরম্যাট: এক কলামে good UID (প্রতি লাইনে একটি)\nঅথবা Excel/CSV যেখানে প্রথম কলামে UID আছে।\n\n🟢 শুধু এই ফাইলের account Good হয়ে balance পাবে।\n🔴 বাকি সব pending account Bad হবে।"
+      `${hd("🎯", "Process Good File")}\n📤 এখন good file পাঠান।\n\n📋 ফরম্যাট: এক কলামে good UID (প্রতি লাইনে একটি)\nঅথবা Excel/CSV যেখানে প্রথম কলামে UID আছে।\n\n🟢 শুধু এই ফাইলের account Good হয়ে balance পাবে।\n🔴 বাকি সব pending account Bad হবে।`
     );
-  })
+  }, "process")
 );
 
 async function buildUserReport(task, fields, g, items) {
@@ -1441,7 +1515,6 @@ async function buildUserReport(task, fields, g, items) {
     const vals = subValues(sub, fields);
     const row = ws.addRow([i + 1, ...vals, good ? "GOOD" : "BAD", good ? g.price : 0]);
 
-    // শুধু ডাটা থাকা কলাম পর্যন্ত রঙ
     let lastDataCol = 2;
     for (let j = 0; j < vals.length; j++) {
       if (String(vals[j] ?? "").trim() !== "") lastDataCol = j + 2;
@@ -1467,7 +1540,7 @@ async function buildUserReport(task, fields, g, items) {
 
 async function processBad(ctx, session) {
   const adminId = ctx.from.id;
-  if (!(await isAdmin(adminId))) return ctx.reply("❌ Unknown command.");
+  if (!(await can(adminId, "process"))) return ctx.reply("❌ Unknown command.");
   const doc = ctx.message.document;
   const ext = extOf(doc.file_name);
   if (!FILE_EXTS.includes(ext)) return ctx.reply("❌ শুধু .xlsx, .xls, .csv, .txt বা .tsv ফাইল দিন।");
@@ -1491,7 +1564,6 @@ async function processBad(ctx, session) {
     return ctx.reply("📭 এই task-এ কোনো pending submission নেই।");
   }
 
-  // classify
   const groups = new Map();
   const verdict = new Map();
   const userItems = new Map();
@@ -1518,7 +1590,6 @@ async function processBad(ctx, session) {
   }
   await clearSession(adminId);
 
-  // pricing
   const normal = Number(task.pricePerAccount) || 0;
   const milestones = [...(task.milestones || [])].sort((a, b) => a.target - b.target);
   for (const g of groups.values()) {
@@ -1528,7 +1599,6 @@ async function processBad(ctx, session) {
     g.earned = round2(g.good * price);
   }
 
-  // existing users
   const gl = [...groups.values()];
   const existingUsers = new Set();
   for (let i = 0; i < gl.length; i += 100) {
@@ -1545,9 +1615,8 @@ async function processBad(ctx, session) {
     });
   }
 
-  // ---- রেফারেল কমিশন হিসাব (রেফারার আছে কিনা আগে যাচাই করা হয়) ----
   const rate = await getReferCommission();
-  const commMap = new Map(); // referrerId -> { total, items: [{ name, comm }] }
+  const commMap = new Map();
   if (rate > 0) {
     for (const g of gl) {
       if (!existingUsers.has(g.userId) || !(g.earned > 0) || !g.referredBy) continue;
@@ -1612,19 +1681,16 @@ async function processBad(ctx, session) {
   await commitOps(ops);
   ctx.telegram.deleteMessage(ctx.chat.id, waitMsg.message_id).catch(() => {});
 
-  // কমিট সফল হওয়ার পরেই রেফারারদের জানানো
   for (const [rid, e] of commMap) {
     const names = e.items.map((x) => esc(x.name)).slice(0, 5).join(", ");
     await dm(rid, `🎉 <b>Refer Commission!</b>\n\nআপনার রেফার করা ইউজার (${names}) Good Account দিয়েছে।\n💰 আপনি পেয়েছেন: <b>${tk(e.total)}</b> (${rate}%)`);
   }
 
-  // admin report
   const lines = gl.map((g) => `👤 ${esc(g.username)}: 🟢${g.good} 🔴${g.bad} — ${tk(g.earned)}`);
   const commTotal = round2([...commMap.values()].reduce((s, e) => s + e.total, 0));
-  const report = `✅ <b>Processing Complete!</b>\n\n📋 Task: <b>${esc(task.title)}</b>\n📅 ${fmtDate(now)}\n\n📊 <b>Summary:</b>\n🟢 Good: ${totalGood}\n🔴 Bad: ${totalBad}\n📦 Total: ${totalGood + totalBad}\n💰 Payout: ${tk(totalPayout)}${commTotal > 0 ? `\n🎁 Refer Commission: ${tk(commTotal)}` : ""}\n\n👥 <b>Per User:</b>\n${lines.join("\n")}`;
-  await sendLong(ctx, report, { reply_markup: adminMenu.reply_markup });
+  const report = `${hd("✅", "Processing Complete!")}\n📋 Task: <b>${esc(task.title)}</b>\n📅 ${fmtDate(now)}\n\n📊 <b>Summary:</b>\n🟢 Good: ${totalGood}\n🔴 Bad: ${totalBad}\n📦 Total: ${totalGood + totalBad}\n💰 Payout: ${tk(totalPayout)}${commTotal > 0 ? `\n🎁 Refer Commission: ${tk(commTotal)}` : ""}\n\n👥 <b>Per User:</b>\n${lines.join("\n")}`;
+  await sendLong(ctx, report, { reply_markup: (await adminMenuFor(adminId)).reply_markup });
 
-  // প্রতিটা user-কে লিংক সহ রিপোর্ট পাঠানো
   const fieldsList = task.fields?.length ? task.fields : DEFAULT_FIELDS;
   const stamp = fmtDate(new Date());
   const dateStr = stampForFile();
@@ -1672,7 +1738,7 @@ bot.hears(
       );
     }
     if (snap.size > docs.length) await ctx.reply(`… আরও ${snap.size - docs.length}টি pending আছে।`);
-  })
+  }, "wd")
 );
 
 bot.action(
@@ -1702,7 +1768,7 @@ bot.action(
       w.userId,
       `✅ <b>Withdraw Approved!</b>\n\n💰 ${tk(w.amount)}\n💳 ${esc(String(w.method).toUpperCase())}\n📱 ${esc(w.accountNum)}\n\nশীঘ্রই পেমেন্ট পাবেন। ধন্যবাদ! 🎉`
     );
-  })
+  }, "wd")
 );
 
 bot.action(
@@ -1720,7 +1786,6 @@ bot.action(
         const us = await tx.get(uref);
         tx.update(ref, { status: "rejected", rejectedAt: Timestamp.now(), rejectedBy: ctx.from.id });
         if (us.exists) {
-          // OTP withdraw হলে otpBalance-এ, নইলে মূল balance-এ ফেরত
           const field = w.balanceType === "otp" ? "otpBalance" : "balance";
           tx.update(uref, { [field]: round2((Number(us.get(field)) || 0) + Number(w.amount)) });
         }
@@ -1739,7 +1804,7 @@ bot.action(
       w.userId,
       `🔴 <b>Withdraw Rejected</b>\n\n💰 ${tk(w.amount)} আপনার ${w.balanceType === "otp" ? "OTP Balance-এ" : "ব্যালেন্সে"} ফেরত দেওয়া হয়েছে।\n\nপ্রশ্ন থাকলে admin-এর সাথে যোগাযোগ করুন।`
     );
-  })
+  }, "wd")
 );
 
 /* ---- Badges ---- */
@@ -1748,7 +1813,7 @@ bot.hears(
   adminOnly(async (ctx) => {
     await setSession(ctx.from.id, { action: "badge_username" });
     return ctx.reply("🎖️ কার badge দিতে চান? Username লিখুন:");
-  })
+  }, "badges")
 );
 
 /* ---- Broadcast (টেক্সট / ছবি / ভিডিও) ---- */
@@ -1756,10 +1821,10 @@ bot.hears(
   ABTN.bc,
   adminOnly(async (ctx) => {
     await setSession(ctx.from.id, { action: "bc_compose" });
-    return ctx.reply("📢 <b>Broadcast</b>\n\nযে message (টেক্সট / ছবি / ভিডিও) পাঠাতে চান সেটা পাঠান।\n\n⚠️ সব user-এর কাছে যাবে।", {
+    return ctx.reply(`${hd("📢", "Broadcast")}\nযে message (টেক্সট / ছবি / ভিডিও) পাঠাতে চান সেটা পাঠান।\n\n⚠️ সব user-এর কাছে যাবে।`, {
       parse_mode: "HTML",
     });
-  })
+  }, "bc")
 );
 
 bot.action(
@@ -1824,7 +1889,7 @@ bot.action(
       },
       false
     );
-  })
+  }, "bc")
 );
 
 bot.action(
@@ -1833,7 +1898,7 @@ bot.action(
     await ctx.answerCbQuery();
     await clearSession(ctx.from.id);
     return edit(ctx, "🔴 Broadcast বাতিল হয়েছে।");
-  })
+  }, "bc")
 );
 
 /* ---- Settings ---- */
@@ -1843,12 +1908,12 @@ async function renderSettings() {
   const mOn = (m) => c.methods[m] !== false;
   const why = !c.masterOn ? " (মূল সুইচ OFF)" : !c.anyMethod ? " (সব method OFF)" : "";
   const text =
-    `⚙️ <b>Settings</b>\n\n💸 Withdraw: <b>${c.withdrawEnabled ? "🟢 চালু" : "🔴 বন্ধ"}</b>${why}\n` +
+    `${hd("⚙️", "Settings")}\n💸 Withdraw: <b>${c.withdrawEnabled ? "🟢 চালু" : "🔴 বন্ধ"}</b>${why}\n` +
     Object.keys(METHODS).map((m) => `${mOn(m) ? "✅" : "❌"} ${METHODS[m]}`).join("   ") +
     `\n\n💰 Min Withdraw: ${tk(c.minWithdraw)}\n📈 Max Withdraw: ${tk(c.maxWithdraw)}\n🎁 Referral Rate: <b>${rate}%</b>\n\n` +
     `<i>নিচের বাটনে চাপলেই ON/OFF হবে। সব method OFF করলে withdraw নিজে থেকেই বন্ধ হয়ে যায়। (Task ও OTP — দুই Withdraw-এই প্রযোজ্য)</i>\n\n` +
     `<i>Min/Max বদলাতে:</i>\n/setcfg minWithdraw 100\n/setcfg maxWithdraw 50000`;
-  const mb = Object.keys(METHODS).map((m) => ib(`${mOn(m) ? "✅" : "❌"} ${METHODS[m]}`, `pm_tog:${m}`, mOn(m) ? "success" : "danger"));
+  const mb = Object.keys(METHODS).map((m) => ib(`${NT}${mOn(m) ? "✅" : "❌"} ${METHODS[m]}`, `pm_tog:${m}`, mOn(m) ? "success" : "danger"));
   const kb = Markup.inlineKeyboard([
     [ib(c.withdrawEnabled ? "🔴 Withdraw OFF করুন" : "🟢 Withdraw ON করুন", "wd_master", c.withdrawEnabled ? "danger" : "success")],
     mb.slice(0, 2),
@@ -1864,7 +1929,7 @@ bot.hears(
   adminOnly(async (ctx) => {
     const { text, kb } = await renderSettings();
     return ctx.reply(text, kbx(kb));
-  })
+  }, "settings")
 );
 
 bot.action(
@@ -1878,13 +1943,12 @@ bot.action(
       await ctx.answerCbQuery("🔴 Withdraw বন্ধ হয়েছে");
     } else {
       await cfgRef.set({ withdrawEnabled: true }, { merge: true });
-      // সব method OFF থাকলে ON করা অর্থহীন — তাই সবগুলো চালু করে দেওয়া হয়
       if (!c.anyMethod) await pmRef.set({ bkash: true, nagad: true, rocket: true, binance: true }, { merge: true });
       await ctx.answerCbQuery("🟢 Withdraw চালু হয়েছে");
     }
     const r = await renderSettings();
     return edit(ctx, r.text, r.kb);
-  })
+  }, "settings")
 );
 
 bot.action(
@@ -1893,13 +1957,13 @@ bot.action(
     const m = ctx.match[1];
     if (!METHODS[m]) return ctx.answerCbQuery("❌ method সঠিক নয়।", { show_alert: true });
     const c = await getWdConfig();
-    const nowOn = c.methods[m] === false; // এখন বন্ধ ছিল → চালু হবে
+    const nowOn = c.methods[m] === false;
     await db.collection("settings").doc("payment_methods").set({ [m]: nowOn }, { merge: true });
     const r = await renderSettings();
     const allOff = !Object.keys(METHODS).some((k) => (k === m ? nowOn : c.methods[k] !== false));
     await ctx.answerCbQuery(`${METHODS[m]} ${nowOn ? "চালু ✅" : "বন্ধ ❌"}${allOff ? " — সব method বন্ধ, তাই Withdraw বন্ধ" : ""}`, { show_alert: allOff });
     return edit(ctx, r.text, r.kb);
-  })
+  }, "settings")
 );
 
 bot.action(
@@ -1908,7 +1972,7 @@ bot.action(
     await ctx.answerCbQuery();
     await setSession(ctx.from.id, { action: "setref_wait" });
     return edit(ctx, "🎁 <b>নতুন Referral Commission কত পার্সেন্ট (%) দিতে চান?</b>\n\nশুধু সংখ্যা লিখে পাঠান।\nযেমন: <code>5</code> অথবা <code>3.5</code>\n\nবাতিল: /menu");
-  })
+  }, "settings")
 );
 
 bot.command(
@@ -1927,7 +1991,7 @@ bot.command(
     else val = raw;
     await db.collection("settings").doc("withdraw_config").set({ [key]: val }, { merge: true });
     return ctx.reply(`🟢 ${key} = ${val} সেট হয়েছে।`);
-  })
+  }, "settings")
 );
 
 bot.command(
@@ -1940,7 +2004,7 @@ bot.command(
     }
     await db.collection("settings").doc("referral_config").set({ commissionRate: rate }, { merge: true });
     return ctx.reply(`🟢 Referral Commission সফলভাবে ${rate}% সেট করা হয়েছে।`);
-  })
+  }, "settings")
 );
 
 /* ------------------------------------------------------------------ */
@@ -1952,7 +2016,7 @@ const userCard = (u) => {
     .map(([m, x]) => `${METHODS[m]}: ${x.number}`)
     .join(", ");
   return (
-    `👤 <b>${esc(u.username)}</b>\n🆔 UID: <code>${u.id}</code>\n` +
+    `${hd("👤", esc(u.username))}\n🆔 UID: <code>${u.id}</code>\n` +
     (u.telegramUsername ? `📛 @${esc(u.telegramUsername)}\n` : "") +
     `💰 Balance: ${tk(u.balance)}\n📱 OTP Balance: ${tk(u.otpBalance)} (OTP: ${u.otpCount || 0})\n🟢 Good: ${u.totalGood || 0}  🔴 Bad: ${u.totalBad || 0}  🟡 Pending: ${u.totalPending || 0}\n💳 Wallet: ${esc(w || "নেই")}`
   );
@@ -1968,10 +2032,10 @@ bot.hears(
   ABTN.manage,
   adminOnly(async (ctx) => {
     await setSession(ctx.from.id, { action: "um_search" });
-    return ctx.reply("🔎 <b>User Manage</b>\n\nUsername / Telegram ID (UID) / @telegram-username লিখুন:\n\nবাতিল: /menu", {
+    return ctx.reply(`${hd("🔎", "User Manage")}\nUsername / Telegram ID (UID) / @telegram-username লিখুন:\n\nবাতিল: /menu`, {
       parse_mode: "HTML",
     });
-  })
+  }, "manage")
 );
 
 bot.action(
@@ -1981,7 +2045,7 @@ bot.action(
     const u = await getUser(ctx.match[1]);
     if (!u) return edit(ctx, "❌ user পাওয়া যায়নি।");
     return edit(ctx, userCard(u), userCardKb(u.id));
-  })
+  }, "manage")
 );
 
 bot.action(
@@ -1996,7 +2060,7 @@ bot.action(
       `${op === "add" ? "➕ যোগ" : "➖ কাটা"} — <b>${esc(u.username)}</b> (এখন ${tk(u.balance)})\n\nকত টাকা? (শুধু সংখ্যা, বাতিল: /menu)`,
       { parse_mode: "HTML" }
     );
-  })
+  }, "manage")
 );
 
 bot.action(
@@ -2010,7 +2074,7 @@ bot.action(
       `🔁 <b>${esc(u.username)}</b> (UID <code>${u.id}</code>)-এর সব ডাটা নতুন Telegram ID-তে যাবে।\n\n1️⃣ ইউজারকে নতুন অ্যাকাউন্টে বট /start দিতে বলুন\n2️⃣ তার নতুন Telegram ID (শুধু সংখ্যা) এখানে লিখুন:\n\nবাতিল: /menu`,
       { parse_mode: "HTML" }
     );
-  })
+  }, "manage")
 );
 
 bot.action(
@@ -2019,7 +2083,7 @@ bot.action(
     await ctx.answerCbQuery();
     await clearSession(ctx.from.id);
     return edit(ctx, "⚪ বাতিল হয়েছে।");
-  })
+  }, "manage")
 );
 
 bot.action(
@@ -2033,7 +2097,7 @@ bot.action(
     await clearSession(ctx.from.id);
     await edit(ctx, "⏳ ডাটা সরানো হচ্ছে...");
     return runBg(ctx, () => moveUser(ctx, s.oldId, s.newId));
-  })
+  }, "manage")
 );
 
 async function moveUser(ctx, oldId, newId) {
@@ -2051,7 +2115,7 @@ async function moveUser(ctx, oldId, newId) {
     telegramId: Number(newId),
     telegramUsername: nu?.telegramUsername ?? null,
     telegramLinkedAt: now,
-    role: old.role === "admin" || nu?.role === "admin" ? "admin" : "user",
+    role: old.role === "admin" || nu?.role === "admin" ? "admin" : old.role === "subadmin" || nu?.role === "subadmin" ? "subadmin" : "user",
     balance: round2(sum("balance")),
     otpBalance: round2(sum("otpBalance")),
     otpCount: sum("otpCount"),
@@ -2065,6 +2129,7 @@ async function moveUser(ctx, oldId, newId) {
     customBadge: nu?.customBadge ?? old.customBadge ?? null,
     customBadgeColor: nu?.customBadgeColor ?? old.customBadgeColor ?? null,
     referredBy: nu?.referredBy ?? old.referredBy ?? null,
+    lang: nu?.lang ?? old.lang ?? null,
     createdAt: earlier ?? now,
   };
   const [subs, wds, files, refd] = await Promise.all([
@@ -2079,10 +2144,11 @@ async function moveUser(ctx, oldId, newId) {
   ops.push((b) => b.delete(sessRef(oldId)));
   ops.push((b) => b.delete(userRef(oldId)));
   await commitOps(ops);
+  I18N.setLang(newId, data.lang);
 
   await ctx.reply(
     `✅ <b>${nu ? "মার্জ সম্পন্ন!" : "সরানো সম্পন্ন!"}</b>\n\n👤 ${esc(old.username)}\n🆔 ${oldId} ➜ <code>${newId}</code>\n💰 Balance: ${nu ? `${tk(old.balance)} + ${tk(nu.balance)} = ${tk(data.balance)}` : tk(old.balance)}\n📱 OTP Balance: ${tk(data.otpBalance)}\n📋 ${subs.size} submissions • 💸 ${wds.size} withdrawals`,
-    { parse_mode: "HTML", reply_markup: adminMenu.reply_markup }
+    { parse_mode: "HTML", reply_markup: (await adminMenuFor(ctx.from.id)).reply_markup }
   );
   await dm(
     newId,
@@ -2091,7 +2157,7 @@ async function moveUser(ctx, oldId, newId) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  ADMIN: TASKS                                                       */
+/*  ADMIN: TASKS (নতুন task + এডিট + আবার চালু)                         */
 /* ------------------------------------------------------------------ */
 const PLATFORMS = ["Facebook", "Twitter", "Instagram", "LinkedIn", "TikTok", "Gmail", "WhatsApp", "Other"];
 const ADDTASK_FORMAT =
@@ -2100,7 +2166,8 @@ const ADDTASK_FORMAT =
   "Start: 2026-11-16 10:00\nEnd: 2026-11-17 22:00\nMilestones: 500:7, 1000:8\n" +
   "Fields: UID, Password, 2FA Key\nDescription: ছোট বিবরণ\nRules: প্রথম লাইন\nদ্বিতীয় লাইন\n\n" +
   "Title, Price, Start, End বাধ্যতামূলক। বাকিগুলো ঐচ্ছিক (Fields না দিলে UID, Password, 2FA Key)।\n" +
-  "সময় বাংলাদেশ সময়। Platform: " + PLATFORMS.join(", ");
+  "সময় বাংলাদেশ সময়। Platform: " + PLATFORMS.join(", ") + "\n\n" +
+  "💡 পুরনো task আবার চালাতে নতুন বানানো লাগবে না — 🎯 Tasks থেকে task বেছে এডিট করুন।";
 
 const parseDhaka = (v) => {
   const m = String(v || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})$/);
@@ -2111,6 +2178,24 @@ const parseDhaka = (v) => {
 const makeFieldKey = (label) =>
   String(label).trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").substring(0, 20) ||
   "f_" + crypto.randomBytes(3).toString("hex");
+const parseMilestones = (str) =>
+  String(str || "")
+    .split(",")
+    .map((x) => x.split(":"))
+    .filter((p) => p.length === 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+    .map((p) => ({ target: parseInt(p[0], 10), price: Number(p[1]) }))
+    .sort((a, b) => a.target - b.target);
+function buildFields(labels) {
+  const used = new Set();
+  return labels.map((label) => {
+    let key = makeFieldKey(label);
+    const base = key;
+    let n = 1;
+    while (used.has(key)) key = `${base}_${n++}`;
+    used.add(key);
+    return { key, label };
+  });
+}
 
 bot.command(
   "addtask",
@@ -2138,24 +2223,10 @@ bot.command(
     if (start >= end) return ctx.reply("❌ End time Start-এর পরে হতে হবে।");
     const platform = PLATFORMS.find((p) => p.toLowerCase() === String(map.platform || "").trim().toLowerCase()) || "Other";
 
-    const milestones = String(map.milestones || "")
-      .split(",")
-      .map((x) => x.split(":"))
-      .filter((p) => p.length === 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
-      .map((p) => ({ target: parseInt(p[0], 10), price: Number(p[1]) }))
-      .sort((a, b) => a.target - b.target);
-
+    const milestones = parseMilestones(map.milestones);
     const labels = String(map.fields || "UID, Password, 2FA Key").split(",").map((x) => x.trim()).filter(Boolean);
-    const used = new Set();
-    const fields = labels.map((label) => {
-      let key = makeFieldKey(label);
-      const base = key;
-      let n = 1;
-      while (used.has(key)) key = `${base}_${n++}`;
-      used.add(key);
-      return { key, label };
-    });
-    if (!fields.length) return ctx.reply("❌ কমপক্ষে একটা field দিন।");
+    if (!labels.length) return ctx.reply("❌ কমপক্ষে একটা field দিন।");
+    const fields = buildFields(labels);
 
     const ref = await db.collection("tasks").add({
       title,
@@ -2175,53 +2246,216 @@ bot.command(
         milestones.length ? milestones.map((m) => `${m.target}=৳${m.price}`).join(", ") : "নেই"
       }\n⏰ ${fmtDate(start)} → ${fmtDate(end)}\n🆔 ${ref.id}`
     );
-  })
+  }, "tasks")
 );
 
-// সময় শেষ হওয়া task অটো active:false হয়ে যায় এবং লিস্ট থেকে সরে যায়
+async function adminTaskList() {
+  const snap = await db.collection("tasks").where("active", "==", true).get();
+  const tasks = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (toDate(b.createdAt)?.getTime() || 0) - (toDate(a.createdAt)?.getTime() || 0))
+    .slice(0, 30);
+  const head = `${hd("🎯", "Tasks")}\n➕ নতুন task: /addtask পাঠান (ফরম্যাট দেখাবে)\n✏️ পুরনো task চালু/এডিট করতে নিচ থেকে বেছে নিন\n`;
+  if (!tasks.length) return { text: head + "\n📭 কোনো task নেই।", kb: Markup.inlineKeyboard([[ib("🔄 Refresh", "tk_list", "primary")]]) };
+  const lines = tasks.map((t, i) => `${i + 1}. ${stateEmoji[taskState(t)]} ${esc(t.title)} — ৳${money(t.pricePerAccount)}`);
+  const kb = Markup.inlineKeyboard(
+    tasks.map((t) => [ib(`${NT}${stateEmoji[taskState(t)]} ✏️ ${String(t.title || "").slice(0, 28)}`, `tke:${t.id}`, taskState(t) === "open" ? "success" : "primary")])
+  );
+  return { text: `${head}\n${lines.join("\n")}`, kb };
+}
+
 bot.hears(
   ABTN.tasks,
   adminOnly(async (ctx) => {
-    const snap = await db.collection("tasks").where("active", "==", true).get();
-    const nowMs = Date.now();
-    const isExpired = (d) => {
-      const e = toDate(d.get("endTime"));
-      return !!e && e.getTime() <= nowMs;
-    };
-    const expiredDocs = snap.docs.filter(isExpired);
-    if (expiredDocs.length) {
-      await commitOps(
-        expiredDocs.map((d) => (b) => b.update(d.ref, { active: false, updatedAt: Timestamp.now() }))
-      );
-    }
-    const tasks = snap.docs
-      .filter((d) => !isExpired(d))
-      .map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => (toDate(b.createdAt)?.getTime() || 0) - (toDate(a.createdAt)?.getTime() || 0))
-      .slice(0, 30);
-    const head = "🎯 <b>Tasks</b>\n\n➕ নতুন task: /addtask পাঠান (ফরম্যাট দেখাবে)\n";
-    if (!tasks.length) return ctx.reply(head + "\n📭 কোনো active task নেই।", { parse_mode: "HTML" });
-    const lines = tasks.map(
-      (t, i) => `${i + 1}. ${stateEmoji[taskState(t)]} ${esc(t.title)} — ৳${money(t.pricePerAccount)}`
-    );
-    const kb = Markup.inlineKeyboard(
-      tasks.map((t) => [ib(`Close — ${String(t.title || "").slice(0, 25)}`, `tk_close:${t.id}`, "danger")])
-    );
-    return ctx.reply(`${head}\n${lines.join("\n")}`, kbx(kb));
-  })
+    const { text, kb } = await adminTaskList();
+    return ctx.reply(text, kbx(kb));
+  }, "tasks")
+);
+bot.action(
+  "tk_list",
+  adminCb(async (ctx) => {
+    await ctx.answerCbQuery();
+    const { text, kb } = await adminTaskList();
+    return edit(ctx, text, kb);
+  }, "tasks")
+);
+
+const taskAdminText = (t) => `${taskText(t)}\n\n📝 Fields: ${esc((t.fields?.length ? t.fields : DEFAULT_FIELDS).map((f) => f.label || f.key).join(" | "))}`.slice(0, 4000);
+const taskAdminKb = (id) =>
+  Markup.inlineKeyboard([
+    [ib("✏️ Title", `tkf:${id}:title`, "primary"), ib("💰 Price", `tkf:${id}:price`, "primary")],
+    [ib("⏰ Start", `tkf:${id}:start`, "primary"), ib("⏰ End", `tkf:${id}:end`, "primary")],
+    [ib("🔁 +6 ঘণ্টা", `tkx:${id}:6`, "success"), ib("🔁 +24 ঘণ্টা", `tkx:${id}:24`, "success"), ib("🔁 +3 দিন", `tkx:${id}:72`, "success")],
+    [ib("📝 Description", `tkf:${id}:description`, "primary"), ib("📜 Rules", `tkf:${id}:rules`, "primary")],
+    [ib("🔥 Milestones", `tkf:${id}:milestones`, "primary"), ib("🧾 Fields", `tkf:${id}:fields`, "primary")],
+    [ib("🔴 Close now", `tk_close:${id}`, "danger"), ib("🗑 Delete", `tkd:${id}`, "danger")],
+    [ib("⬅️ Tasks", "tk_list", "primary")],
+  ]);
+
+async function showTaskAdmin(ctx, id) {
+  const snap = await db.collection("tasks").doc(id).get();
+  if (!snap.exists || snap.data().active === false) return screen(ctx, "❌ টাস্কটি পাওয়া যায়নি।", Markup.inlineKeyboard([[ib("⬅️ Tasks", "tk_list", "primary")]]));
+  return screen(ctx, taskAdminText({ id: snap.id, ...snap.data() }), taskAdminKb(snap.id));
+}
+
+bot.action(/^tke:(.+)$/, adminCb(async (ctx) => { await ctx.answerCbQuery(); return showTaskAdmin(ctx, ctx.match[1]); }, "tasks"));
+
+const TK_PROMPT = {
+  title: "নতুন <b>Title</b> লিখুন:",
+  price: "নতুন <b>Price</b> লিখুন (৳ প্রতি account):",
+  start: "নতুন <b>Start সময়</b> লিখুন (বাংলাদেশ সময়)\nযেমন: <code>2026-11-28 10:00</code>",
+  end: "নতুন <b>End সময়</b> লিখুন (বাংলাদেশ সময়)\nযেমন: <code>2026-11-29 22:00</code>",
+  description: "নতুন <b>Description</b> লিখুন\n(মুছতে <code>-</code> লিখুন):",
+  rules: "নতুন <b>Rules</b> লিখুন (একাধিক লাইন চলবে)\n(মুছতে <code>-</code> লিখুন):",
+  milestones: "<b>Milestones</b> লিখুন, যেমন: <code>500:7, 1000:8</code>\n(মুছতে <code>-</code> লিখুন):",
+  fields: "<b>Fields</b> কমা দিয়ে লিখুন, যেমন: <code>UID, Password, 2FA Key</code>",
+};
+bot.action(
+  /^tkf:([^:]+):(title|price|start|end|description|rules|milestones|fields)$/,
+  adminCb(async (ctx) => {
+    await ctx.answerCbQuery();
+    const [, id, field] = ctx.match;
+    const snap = await db.collection("tasks").doc(id).get();
+    if (!snap.exists) return edit(ctx, "❌ টাস্কটি পাওয়া যায়নি।");
+    await setSession(ctx.from.id, { action: "tk_edit", taskId: id, field });
+    return ctx.reply(`${hd("✏️", "Task Edit")}\n${TK_PROMPT[field]}\n\nবাতিল: /menu`, { parse_mode: "HTML" });
+  }, "tasks")
+);
+
+// আবার চালু / সময় বাড়ানো: এখন থেকে N ঘণ্টা
+bot.action(
+  /^tkx:([^:]+):(\d+)$/,
+  adminCb(async (ctx) => {
+    const [, id, hours] = ctx.match;
+    const ref = db.collection("tasks").doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return ctx.answerCbQuery("❌ পাওয়া যায়নি।", { show_alert: true });
+    const now = new Date();
+    const patch = { endTime: Timestamp.fromDate(new Date(now.getTime() + Number(hours) * 3600000)), active: true, updatedAt: Timestamp.now() };
+    const st = toDate(snap.data().startTime);
+    if (st && st > now) patch.startTime = Timestamp.fromDate(now);
+    await ref.update(patch);
+    await ctx.answerCbQuery("🟢 Task চালু হয়েছে");
+    return showTaskAdmin(ctx, id);
+  }, "tasks")
 );
 
 bot.action(
   /^tk_close:(.+)$/,
   adminCb(async (ctx) => {
+    await db.collection("tasks").doc(ctx.match[1]).update({ endTime: Timestamp.now(), updatedAt: Timestamp.now() });
+    await ctx.answerCbQuery("🔴 Task বন্ধ হয়েছে (Closed দেখাবে)");
+    return showTaskAdmin(ctx, ctx.match[1]);
+  }, "tasks")
+);
+
+bot.action(
+  /^tkd:(.+)$/,
+  adminCb(async (ctx) => {
+    await ctx.answerCbQuery();
+    return edit(ctx, `${hd("🗑", "Task Delete")}\nএই task ইউজারদের লিস্ট থেকে সম্পূর্ণ সরে যাবে।\n(শুধু বন্ধ রাখতে চাইলে "Close now" ব্যবহার করুন — তাহলে Closed দেখাবে)\n\nনিশ্চিত?`,
+      Markup.inlineKeyboard([[ib("হ্যাঁ, মুছুন", `tkdok:${ctx.match[1]}`, "danger"), ib("বাতিল", `tke:${ctx.match[1]}`, "primary")]]));
+  }, "tasks")
+);
+bot.action(
+  /^tkdok:(.+)$/,
+  adminCb(async (ctx) => {
     await db.collection("tasks").doc(ctx.match[1]).update({ active: false, updatedAt: Timestamp.now() });
-    await ctx.answerCbQuery("🔴 Task বন্ধ হয়েছে");
-    return edit(ctx, "🔴 Task বন্ধ করা হয়েছে।");
+    await ctx.answerCbQuery("🗑 মুছে ফেলা হয়েছে");
+    const { text, kb } = await adminTaskList();
+    return edit(ctx, text, kb);
+  }, "tasks")
+);
+
+/* ------------------------------------------------------------------ */
+/*  ADMIN: 👮 SUB ADMINS (শুধু মূল Admin)                              */
+/* ------------------------------------------------------------------ */
+const PERM_ORDER = Object.keys(PERMS);
+
+async function subAdminList(ctx) {
+  const snap = await db.collection("users").where("role", "==", "subadmin").get();
+  const subs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const rows = subs.slice(0, 40).map((u) => [ib(`${NT}👮 ${String(u.username || "User").slice(0, 20)} · ${u.id}`, `sa_v:${u.id}`, "primary")]);
+  rows.push([ib("➕ Sub Admin যোগ করুন", "sa_add", "success")]);
+  return screen(ctx,
+    `${hd("👮", "Sub Admins")}\nমোট: <b>${subs.length}</b> জন\n\n<blockquote>প্রতিজন Sub Admin-কে আলাদা করে ঠিক করে দিতে পারবেন সে কোন কোন ফিচার চালাতে পারবে। যা দেননি সেটা সে দেখতেও পাবে না।</blockquote>`,
+    Markup.inlineKeyboard(rows));
+}
+
+async function subAdminView(ctx, id) {
+  const u = await getUser(id);
+  if (!u || u.role !== "subadmin") return screen(ctx, "❌ Sub Admin পাওয়া যায়নি।", Markup.inlineKeyboard([[ib("⬅️ Back", "sa_list", "primary")]]));
+  const on = (k) => u.perms?.[k] === true;
+  const btns = PERM_ORDER.map((k) => ib(`${on(k) ? "✅" : "❌"} ${PERMS[k]}`, `sa_t:${id}:${k}`, on(k) ? "success" : "danger"));
+  const rows = [];
+  for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
+  rows.push([ib("✅ সব অনুমতি", `sa_all:${id}`, "success"), ib("❌ সব বন্ধ", `sa_none:${id}`, "danger")]);
+  rows.push([ib("🗑 Sub Admin বাদ দিন", `sa_rm:${id}`, "danger")]);
+  rows.push([ib("⬅️ Back", "sa_list", "primary")]);
+  const count = PERM_ORDER.filter(on).length;
+  return screen(ctx,
+    `${hd("👮", esc(u.username))}\n🆔 <code>${id}</code>${u.telegramUsername ? `\n📛 @${esc(u.telegramUsername)}` : ""}\n\n🔑 অনুমতি: <b>${count}/${PERM_ORDER.length}</b>\n<i>বাটনে চাপলে ✅/❌ বদলাবে। বদলের পর সে /menu দিলে নতুন মেনু পাবে।</i>`,
+    Markup.inlineKeyboard(rows));
+}
+
+bot.hears(ABTN.subs, adminOnly(async (ctx) => subAdminList(ctx)));
+bot.action("sa_list", adminCb(async (ctx) => { await ctx.answerCbQuery(); return subAdminList(ctx); }));
+bot.action(/^sa_v:(\d+)$/, adminCb(async (ctx) => { await ctx.answerCbQuery(); return subAdminView(ctx, ctx.match[1]); }));
+bot.action(
+  "sa_add",
+  adminCb(async (ctx) => {
+    await ctx.answerCbQuery();
+    await setSession(ctx.from.id, { action: "sa_add" });
+    return ctx.reply(`${hd("➕", "Sub Admin যোগ")}\nযাকে Sub Admin বানাবেন তার <b>Telegram ID</b> বা <b>@username</b> লিখুন।\n\n⚠️ সে আগে বটে /start দিয়ে থাকতে হবে।\nবাতিল: /menu`, { parse_mode: "HTML" });
+  })
+);
+bot.action(
+  /^sa_t:(\d+):([a-z]+)$/,
+  adminCb(async (ctx) => {
+    const [, id, k] = ctx.match;
+    if (!PERMS[k]) return ctx.answerCbQuery("❌", { show_alert: true });
+    const u = await getUser(id);
+    if (!u || u.role !== "subadmin") return ctx.answerCbQuery("❌ Sub Admin পাওয়া যায়নি।", { show_alert: true });
+    await userRef(id).update({ [`perms.${k}`]: !(u.perms?.[k] === true) });
+    await ctx.answerCbQuery();
+    return subAdminView(ctx, id);
+  })
+);
+bot.action(
+  /^sa_(all|none):(\d+)$/,
+  adminCb(async (ctx) => {
+    const [, mode, id] = ctx.match;
+    const u = await getUser(id);
+    if (!u || u.role !== "subadmin") return ctx.answerCbQuery("❌ Sub Admin পাওয়া যায়নি।", { show_alert: true });
+    await userRef(id).update({ perms: mode === "all" ? Object.fromEntries(PERM_ORDER.map((k) => [k, true])) : {} });
+    await ctx.answerCbQuery();
+    return subAdminView(ctx, id);
+  })
+);
+bot.action(
+  /^sa_rm:(\d+)$/,
+  adminCb(async (ctx) => {
+    await ctx.answerCbQuery();
+    return edit(ctx, "⚠️ এই Sub Admin-কে বাদ দিলে সে আবার সাধারণ ইউজার হয়ে যাবে। নিশ্চিত?",
+      Markup.inlineKeyboard([[ib("হ্যাঁ, বাদ দিন", `sa_rmok:${ctx.match[1]}`, "danger"), ib("বাতিল", `sa_v:${ctx.match[1]}`, "primary")]]));
+  })
+);
+bot.action(
+  /^sa_rmok:(\d+)$/,
+  adminCb(async (ctx) => {
+    const id = ctx.match[1];
+    const u = await getUser(id);
+    if (u && u.role === "subadmin") {
+      await userRef(id).update({ role: "user", perms: FieldValue.delete() });
+      await dm(id, "ℹ️ আপনার Sub Admin অ্যাক্সেস বন্ধ করা হয়েছে। মেনু আপডেট করতে /menu দিন।");
+    }
+    await ctx.answerCbQuery("🗑 বাদ দেওয়া হয়েছে");
+    return subAdminList(ctx);
   })
 );
 
 /* ------------------------------------------------------------------ */
-/*  ADMIN: WEBSITE DATA CLEANUP  (/cleanweb)                           */
+/*  ADMIN: WEBSITE DATA CLEANUP  (/cleanweb) — শুধু মূল Admin           */
 /* ------------------------------------------------------------------ */
 const isWebId = (id) => !/^\d+$/.test(String(id));
 
@@ -2311,7 +2545,7 @@ async function doCleanWeb(ctx) {
   }
   await ctx.reply(
     `✅ <b>Cleanup সম্পন্ন!</b>\n\n👥 Users: ${r.users.length}\n📤 Submissions: ${r.subs.length}\n💸 Withdrawals: ${r.wds.length}\n💬 Chats: ${r.chats.length}\n🔐 Security: ${r.sec.length}\n🎁 Refer earnings: ${r.refs.length}\n⚙️ Settings: ${r.settings.length}\n🔑 Auth accounts: ${authDeleted}`,
-    { parse_mode: "HTML", reply_markup: adminMenu.reply_markup }
+    { parse_mode: "HTML", reply_markup: (await adminMenuFor(ctx.from.id)).reply_markup }
   );
 }
 
@@ -2385,7 +2619,7 @@ bot.command(
   "import",
   safe(async (ctx) => {
     await setSession(ctx.from.id, { action: "import_wait_file" });
-    return ctx.reply("📥 <b>Data Import</b>\n\nআপনার পুরনো bot থেকে export করা .json ফাইল পাঠান।", {
+    return ctx.reply(`${hd("📥", "Data Import")}\nআপনার পুরনো bot থেকে export করা .json ফাইল পাঠান।`, {
       parse_mode: "HTML",
     });
   })
@@ -2451,6 +2685,8 @@ async function importBackup(ctx) {
       telegramUsername: ctx.from.username || null,
       email: null,
       role: existing?.role || "user",
+      ...(existing?.perms ? { perms: existing.perms } : {}),
+      lang: existing?.lang || null,
       authProvider: "telegram",
       balance: Number(b.balance) || 0,
       otpBalance: Number(b.otpBalance) || 0,
@@ -2492,8 +2728,8 @@ async function importBackup(ctx) {
     await commitOps(ops);
     await clearSession(newId);
     return ctx.reply(
-      `✅ <b>Import সফল!</b>\n\n👤 ${esc(uname)}\n💰 Balance: ${tk(newUser.balance)}\n📱 OTP Balance: ${tk(newUser.otpBalance)}\n📋 ${subs.length} submissions\n💸 ${wds.length} withdrawals\n\n🆔 নতুন UID: <code>${newId}</code>`,
-      await userKb(ctx.from.id)
+      `${hd("✅", "Import সফল!")}\n👤 ${esc(uname)}\n💰 Balance: ${tk(newUser.balance)}\n📱 OTP Balance: ${tk(newUser.otpBalance)}\n📋 ${subs.length} submissions\n💸 ${wds.length} withdrawals\n\n🆔 নতুন UID: <code>${newId}</code>`,
+      { parse_mode: "HTML", ...(await userKb(ctx.from.id)) }
     );
   } catch (e) {
     await logRef.delete().catch(() => {});
@@ -2504,6 +2740,11 @@ async function importBackup(ctx) {
 /* ------------------------------------------------------------------ */
 /*  SESSION DISPATCHERS                                                */
 /* ------------------------------------------------------------------ */
+const denyStaff = async (ctx, id) => {
+  await clearSession(id);
+  return ctx.reply("❌ Unknown command.", await userKb(id));
+};
+
 bot.on(
   "text",
   safe(async (ctx, next) => {
@@ -2542,30 +2783,24 @@ bot.on(
         await setSession(id, { action: "wd_confirm", amount: round2(amount), method: s.method, account: s.account });
         const kb = Markup.inlineKeyboard([[ib("Confirm", "wd_ok", "success"), ib("Cancel", "wd_no", "danger")]]);
         return ctx.reply(
-          `💸 <b>Confirm Withdraw</b>\n\n💰 Amount: ${tk(amount)}\n💳 Method: ${s.method.toUpperCase()}\n📱 Account: <code>${esc(s.account)}</code>\n\n🟢 Confirm করলে balance থেকে কাটা হবে।`,
+          `${hd("💸", "Confirm Withdraw")}\n💰 Amount: <b>${tk(amount)}</b>\n💳 Method: <b>${s.method.toUpperCase()}</b>\n📱 Account: <code>${esc(s.account)}</code>\n\n🟢 Confirm করলে balance থেকে কাটা হবে।`,
           kbx(kb)
         );
       }
 
       case "setref_wait": {
-        if (!(await isAdmin(id))) {
-          await clearSession(id);
-          return ctx.reply("❌ Unknown command.", await userKb(id));
-        }
+        if (!(await can(id, "settings"))) return denyStaff(ctx, id);
         const rate = parseFloat(bn2en(text));
         if (isNaN(rate) || rate < 0 || rate > 100) {
           return ctx.reply("⚠️ সঠিক সংখ্যা লিখুন (০ থেকে ১০০ এর মধ্যে)। যেমন: 5 বা 3.5");
         }
         await db.collection("settings").doc("referral_config").set({ commissionRate: rate }, { merge: true });
         await clearSession(id);
-        return ctx.reply(`🟢 Referral Commission সফলভাবে <b>${rate}%</b> সেট করা হয়েছে।`, { parse_mode: "HTML", ...kbx(adminMenu) });
+        return ctx.reply(`🟢 Referral Commission সফলভাবে <b>${rate}%</b> সেট করা হয়েছে।`, { parse_mode: "HTML", ...kbx(await adminMenuFor(id)) });
       }
 
       case "badge_username": {
-        if (!(await isAdmin(id))) {
-          await clearSession(id);
-          return ctx.reply("❌ Unknown command.", await userKb(id));
-        }
+        if (!(await can(id, "badges"))) return denyStaff(ctx, id);
         const q = await db.collection("users").where("username", "==", text).limit(1).get();
         if (q.empty) return ctx.reply("❌ এই username-এর কোনো user পাওয়া যায়নি। আবার লিখুন:");
         await setSession(id, { action: "badge_name", targetUid: q.docs[0].id });
@@ -2573,33 +2808,24 @@ bot.on(
       }
 
       case "badge_name": {
-        if (!(await isAdmin(id))) {
-          await clearSession(id);
-          return ctx.reply("❌ Unknown command.", await userKb(id));
-        }
+        if (!(await can(id, "badges"))) return denyStaff(ctx, id);
         const badge = text.toUpperCase().slice(0, 20);
         await userRef(s.targetUid).update({ customBadge: badge, customBadgeColor: "#fbbf24" });
         await clearSession(id);
-        return ctx.reply("🟢 Badge set হয়েছে!", kbx(adminMenu));
+        return ctx.reply("🟢 Badge set হয়েছে!", kbx(await adminMenuFor(id)));
       }
 
       case "bc_compose": {
-        if (!(await isAdmin(id))) {
-          await clearSession(id);
-          return ctx.reply("❌ Unknown command.", await userKb(id));
-        }
+        if (!(await can(id, "bc"))) return denyStaff(ctx, id);
         await setSession(id, { action: "bc_confirm", msgId: ctx.message.message_id, chatId: ctx.chat.id });
         const kb = Markup.inlineKeyboard([
           [ib("Send All", "bc_yes", "success"), ib("Cancel", "bc_no", "danger")],
         ]);
-        return ctx.reply(`📢 <b>Preview:</b>\n\n${esc(ctx.message.text)}\n\nসব user-কে পাঠাবেন?`, kbx(kb));
+        return ctx.reply(`${hd("📢", "Preview")}\n${esc(ctx.message.text)}\n\nসব user-কে পাঠাবেন?`, kbx(kb));
       }
 
       case "um_search": {
-        if (!(await isAdmin(id))) {
-          await clearSession(id);
-          return ctx.reply("❌ Unknown command.", await userKb(id));
-        }
+        if (!(await can(id, "manage"))) return denyStaff(ctx, id);
         const q = text.replace(/^@/, "").trim();
         const ql = q.toLowerCase();
         let found = [];
@@ -2627,17 +2853,14 @@ bot.on(
         }
         const kb = Markup.inlineKeyboard(
           found.map((u) => [
-            ib(`${String(u.username || "User").slice(0, 20)}${u.telegramUsername ? ` @${u.telegramUsername}` : ""} — ${u.id}`, `um_sel:${u.id}`),
+            ib(`${NT}${String(u.username || "User").slice(0, 20)}${u.telegramUsername ? ` @${u.telegramUsername}` : ""} — ${u.id}`, `um_sel:${u.id}`),
           ])
         );
         return ctx.reply(`🔎 ${found.length}টি ফল — একজন বাছুন:`, kbx(kb));
       }
 
       case "um_amount": {
-        if (!(await isAdmin(id))) {
-          await clearSession(id);
-          return ctx.reply("❌ Unknown command.", await userKb(id));
-        }
+        if (!(await can(id, "manage"))) return denyStaff(ctx, id);
         const amt = Number(bn2en(text).replace(/,/g, ""));
         if (!Number.isFinite(amt) || amt <= 0) return ctx.reply("⚠️ শুধু সংখ্যা লিখুন। যেমন: 100");
         const uref = userRef(s.uid);
@@ -2668,7 +2891,7 @@ bot.on(
           throw e;
         }
         await clearSession(id);
-        await ctx.reply(`✅ ${s.op === "add" ? "যোগ" : "কাটা"} হয়েছে: ${tk(amt)}\n💰 নতুন balance: ${tk(after)}`, kbx(adminMenu));
+        await ctx.reply(`✅ ${s.op === "add" ? "যোগ" : "কাটা"} হয়েছে: ${tk(amt)}\n💰 নতুন balance: ${tk(after)}`, kbx(await adminMenuFor(id)));
         await dm(
           s.uid,
           `💰 <b>Balance আপডেট</b>\n\nAdmin আপনার ব্যালেন্সে ${tk(amt)} ${s.op === "add" ? "যোগ করেছে" : "কেটে নিয়েছে"}।\nনতুন Balance: ${tk(after)}`
@@ -2677,10 +2900,7 @@ bot.on(
       }
 
       case "um_newid": {
-        if (!(await isAdmin(id))) {
-          await clearSession(id);
-          return ctx.reply("❌ Unknown command.", await userKb(id));
-        }
+        if (!(await can(id, "manage"))) return denyStaff(ctx, id);
         const nid = text.trim();
         if (!/^\d{5,15}$/.test(nid)) return ctx.reply("⚠️ সঠিক Telegram ID (শুধু সংখ্যা) লিখুন।");
         if (nid === s.oldId) return ctx.reply("⚠️ এটা তো আগের ID-ই। নতুন ID লিখুন।");
@@ -2698,13 +2918,85 @@ bot.on(
       }
 
       case "cw_confirm": {
-        if (!(await isAdmin(id))) {
-          await clearSession(id);
-          return ctx.reply("❌ Unknown command.", await userKb(id));
-        }
+        if (!(await isOwner(id))) return denyStaff(ctx, id);
         await clearSession(id);
         if (text !== "DELETE WEBSITE") return ctx.reply("⚪ মেলেনি, Cleanup বাতিল হয়েছে।");
         return runBg(ctx, () => doCleanWeb(ctx));
+      }
+
+      case "tk_edit": {
+        if (!(await can(id, "tasks"))) return denyStaff(ctx, id);
+        const ref = db.collection("tasks").doc(s.taskId);
+        const snap = await ref.get();
+        if (!snap.exists) {
+          await clearSession(id);
+          return ctx.reply("❌ টাস্কটি পাওয়া যায়নি।");
+        }
+        const t = snap.data();
+        const patch = {};
+        const clear = text === "-";
+        switch (s.field) {
+          case "title":
+            if (!text) return ctx.reply("❌ Title দিন।");
+            patch.title = text.slice(0, 100);
+            break;
+          case "price": {
+            const v = Number(bn2en(text).replace(/,/g, ""));
+            if (!Number.isFinite(v) || v <= 0) return ctx.reply("❌ Price সঠিক নয়। শুধু সংখ্যা লিখুন।");
+            patch.pricePerAccount = v;
+            break;
+          }
+          case "start":
+          case "end": {
+            const d = parseDhaka(bn2en(text));
+            if (!d) return ctx.reply("❌ ফরম্যাট ভুল। যেমন: 2026-11-28 10:00");
+            const st = s.field === "start" ? d : toDate(t.startTime);
+            const en = s.field === "end" ? d : toDate(t.endTime);
+            if (st && en && st >= en) return ctx.reply("❌ End time অবশ্যই Start-এর পরে হতে হবে।");
+            patch[s.field === "start" ? "startTime" : "endTime"] = Timestamp.fromDate(d);
+            if (s.field === "end") patch.active = true;
+            break;
+          }
+          case "description": patch.description = clear ? "" : text; break;
+          case "rules": patch.rules = clear ? "" : text; break;
+          case "milestones": patch.milestones = clear ? [] : parseMilestones(bn2en(text)); break;
+          case "fields": {
+            const labels = text.split(",").map((x) => x.trim()).filter(Boolean);
+            if (!labels.length) return ctx.reply("❌ কমপক্ষে একটা field দিন।");
+            patch.fields = buildFields(labels);
+            break;
+          }
+          default:
+            await clearSession(id);
+            return;
+        }
+        await ref.update({ ...patch, updatedAt: Timestamp.now() });
+        await clearSession(id);
+        await ctx.reply("✅ আপডেট হয়েছে।");
+        return ctx.reply(taskAdminText({ id: snap.id, ...t, ...patch }), kbx(taskAdminKb(snap.id)));
+      }
+
+      case "sa_add": {
+        if (!(await isOwner(id))) return denyStaff(ctx, id);
+        const q = text.replace(/^@/, "").trim();
+        let target = null;
+        if (/^\d+$/.test(q)) target = await getUser(q);
+        else if (q) {
+          const snap = await db.collection("users").select("username", "telegramUsername").get();
+          const hit = snap.docs.find((d) => String(d.get("telegramUsername") || "").toLowerCase() === q.toLowerCase());
+          if (hit) target = await getUser(hit.id);
+        }
+        if (!target) return ctx.reply("❌ এই ইউজার পাওয়া যায়নি। সে আগে বটে /start দিয়েছে কিনা দেখুন। আবার লিখুন (বাতিল: /menu):");
+        if (target.role === "admin") {
+          await clearSession(id);
+          return ctx.reply("ℹ️ ইনি আগে থেকেই মূল Admin।");
+        }
+        await clearSession(id);
+        if (target.role !== "subadmin") {
+          await userRef(target.id).update({ role: "subadmin", perms: {} });
+          await dm(target.id, "👮 <b>আপনাকে Sub Admin করা হয়েছে!</b>\n\nAdmin আপনাকে অনুমতি দিলে মেনু আপডেট করতে /menu দিন।");
+        }
+        return subAdminView(ctx, target.id);
       }
 
       case "submit_file":
@@ -2713,7 +3005,6 @@ bot.on(
         return ctx.reply("📎 এখন ফাইল পাঠান। বাতিল করতে /menu দিন।");
 
       default:
-        // 📱 Number Panel (np_* = user, npa_* = OTP Admin)
         if (String(s.action).startsWith("np")) return NP.handleText(ctx, s, text);
         return next();
     }
@@ -2727,16 +3018,13 @@ bot.on(
     const s = await getSession(ctx.from.id);
     if (!s || s.action !== "bc_compose") return next();
 
-    if (!(await isAdmin(ctx.from.id))) {
-      await clearSession(ctx.from.id);
-      return ctx.reply("❌ Unknown command.", await userKb(ctx.from.id));
-    }
+    if (!(await can(ctx.from.id, "bc"))) return denyStaff(ctx, ctx.from.id);
 
     await setSession(ctx.from.id, { action: "bc_confirm", msgId: ctx.message.message_id, chatId: ctx.chat.id });
     const kb = Markup.inlineKeyboard([
       [ib("Send All", "bc_yes", "success"), ib("Cancel", "bc_no", "danger")],
     ]);
-    return ctx.reply(`📢 <b>Preview:</b>\n\nআপনার পাঠানো মিডিয়া (ভিডিও/ছবি) রিসিভ হয়েছে।\n\nসব user-কে পাঠাবেন?`, kbx(kb));
+    return ctx.reply(`${hd("📢", "Preview")}\nআপনার পাঠানো মিডিয়া (ভিডিও/ছবি) রিসিভ হয়েছে।\n\nসব user-কে পাঠাবেন?`, kbx(kb));
   })
 );
 
@@ -2751,10 +3039,7 @@ bot.on(
       case "submit_file":
         return runBg(ctx, () => submitFile(ctx, s));
       case "pb_wait_file":
-        if (!(await isAdmin(ctx.from.id))) {
-          await clearSession(ctx.from.id);
-          return ctx.reply("❌ Unknown command.", await userKb(ctx.from.id));
-        }
+        if (!(await can(ctx.from.id, "process"))) return denyStaff(ctx, ctx.from.id);
         return runBg(ctx, () => processBad(ctx, s));
       case "import_wait_file":
         return runBg(ctx, () => importBackup(ctx));
@@ -2779,7 +3064,6 @@ bot.catch((err, ctx) => {
 /* ------------------------------------------------------------------ */
 /*  LAUNCH + STARTUP SETUP                                             */
 /* ------------------------------------------------------------------ */
-// Firebase credential ঠিক আছে কিনা শুরুতেই যাচাই — না থাকলে লগে পরিষ্কার কারণ দেখাবে
 (async () => {
   try {
     await db.collection("settings").doc("withdraw_config").get();
@@ -2806,12 +3090,12 @@ async function startBot() {
   if (launching) return;
   launching = true;
   try {
-    await bot.telegram.getMe(); // টোকেন ঠিক আছে কিনা আগে যাচাই
+    await bot.telegram.getMe();
   } catch (e) {
     launching = false;
     if (e.response?.error_code === 401) {
       console.error("❌ BOT_TOKEN ভুল বা revoke করা। BotFather থেকে নতুন টোকেন নিয়ে Render-এ BOT_TOKEN আপডেট করুন।");
-      return; // ভুল টোকেনে বারবার চেষ্টা করে লাভ নেই
+      return;
     }
     console.error("getMe failed, retrying in 5s:", e.message);
     return void setTimeout(startBot, 5000);
@@ -2824,7 +3108,6 @@ async function startBot() {
 }
 startBot();
 
-// 📱 Number Panel: OTP poller + group forward চালু
 NP.start().catch((e) => console.error("NumberPanel start failed:", e.message));
 
 (async () => {
@@ -2833,6 +3116,7 @@ NP.start().catch((e) => console.error("NumberPanel start failed:", e.message));
     await bot.telegram.setMyCommands([
       { command: "start", description: "অ্যাকাউন্ট তৈরি / শুরু" },
       { command: "menu", description: "মেইন মেনু" },
+      { command: "language", description: "🌐 Language / ভাষা" },
       { command: "tasks", description: "টাস্ক লিস্ট" },
       { command: "number", description: "Number Panel (OTP আয়)" },
       { command: "balance", description: "ব্যালেন্স" },
