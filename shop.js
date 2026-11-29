@@ -419,7 +419,7 @@ export function createShop(d) {
     const cats = snap.docs.map((x) => ({ id: x.id, ...x.data() })).sort((a, b) => String(a.name).localeCompare(String(b.name)));
     const rows = cats.slice(0, 40).map((c) => [ib(`${NT}🗂 ${String(c.name).slice(0, 28)}`, `sha_cat:${c.id}`, "primary")]);
     rows.push([ib("➕ নতুন Item (Category)", "sha_cadd", "success")]);
-    rows.push([aBack]);
+    rows.push(aBack);
     return screen(ctx, `${hd("📂", "Items")}\nএকটা Item বেছে নিন বা নতুন বানান।\n<i>Item-এর ভেতরে আলাদা আলাদা প্রোডাক্ট ও দাম দেওয়া যায়।</i>`, kb(rows));
   }
   A("sha_cats", catList);
@@ -606,7 +606,7 @@ export function createShop(d) {
       [ib(`📲 Rocket: ${c.nums.rocket || "—"}`, "sha_e:n_rocket", "primary"), ib(`🟡 Binance UID: ${c.nums.binance || "—"}`, "sha_e:n_binance", "primary")],
       [ib(`📉 Min Deposit: ${c.minDeposit}`, "sha_e:minDeposit", "primary"), ib(`📉 Min Transfer: ${c.minTransfer}`, "sha_e:minTransfer", "primary")],
       [ib("🧾 Transfer ফি (%)", "sha_fees", "success")],
-      [aBack],
+      aBack,
     ];
     return screen(ctx, `${hd("⚙️", "Shop Settings")}\nনম্বর/UID ফাঁকা থাকলে সেই Deposit method ইউজাররা দেখবে না।`, kb(rows));
   }
