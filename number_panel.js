@@ -812,7 +812,6 @@ export function createNumberPanel(d) {
       const cfg = await getCfg();
       if (!cfg.enabled) return show(ctx, "🔴 Number Panel এখন বন্ধ আছে।", [backP]);
       if (!cfg[`${P.key}On`]) return show(ctx, "🔴 এই প্যানেল এখন বন্ধ আছে।", [backP]);
-      const want = Number(gu.customNumCount) || cfg[`cnt${P.key.slice(1)}`] || 2;
       return showServiceList(ctx, 0);
     }));
     bot.action(RE("gsl:(\\d+)"), safe(async (ctx) => {
@@ -1027,8 +1026,10 @@ export function createNumberPanel(d) {
 
     async function allocate(ctx, rangeId, sid, countryName = "Unknown", operatorName = "", isCustom = false) {
       const uid = String(ctx.from.id);
-      if (!(await gate(ctx))) return;
+      const gu = await gate(ctx);
+      if (!gu) return;
       const cfg = await getCfg();
+      const want = Number(gu.customNumCount) || cfg[`cnt${P.key.slice(1)}`] || 2;
       if (!cfg.enabled) return show(ctx, "🔴 Number Panel এখন বন্ধ আছে।", [backP]);
       if (!rangeId) return show(ctx, "❌ রেঞ্জ পাওয়া যায়নি, আবার চেষ্টা করুন।", [backP]);
       if (allocating.has(uid)) { if (ctx.callbackQuery) ctx.answerCbQuery("⏳ অপেক্ষা করুন...").catch(() => {}); return; }
