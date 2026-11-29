@@ -56,50 +56,89 @@ export function createI18n({ db, labels, langLabel }) {
   const inflight = new Map();
   const langCache = new Map();
   const revMaps = new Map();
-  let blockedUntil = 0;
 
   /* ---------------- machine translation ---------------- */
+  // একসাথে সর্বোচ্চ ২টা অনুরোধ, প্রতিটার মাঝে ছোট বিরতি; 429 পেলে exponential backoff
+  let blockedUntil = 0;
+  let backoff = 0;
+  let active = 0;
+  let lastStart = 0;
+  const waiters = [];
+  const MAX_CONC = 2, GAP_MS = 250, MAX_QUEUE = 30;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  async function acquire() {
+    if (active < MAX_CONC) active++;
+    else {
+      if (waiters.length >= MAX_QUEUE) return false;
+      await new Promise((r) => waiters.push(r)); // slot handed over
+    }
+    const w = lastStart + GAP_MS - Date.now();
+    lastStart = Math.max(Date.now(), lastStart + GAP_MS);
+    if (w > 0) await sleep(w);
+    return true;
+  }
+  function release() {
+    const n = waiters.shift();
+    if (n) n(); else active--;
+  }
+
   let lastErr = "";
   async function mt(text, sl, tl) {
     if (Date.now() < blockedUntil) return null;
-    const tries = [];
-    if (GT_KEY) {
-      tries.push(async () => {
-        const r = await axios.post("https://translation.googleapis.com/language/translate/v2",
-          { q: text, source: sl, target: tl, format: "text" }, { params: { key: GT_KEY }, timeout: 10000 });
-        return r.data?.data?.translations?.[0]?.translatedText || null;
-      });
-    } else {
-      for (const host of ["translate.googleapis.com", "translate.google.com"]) {
+    if (!(await acquire())) return null;
+    try {
+      if (Date.now() < blockedUntil) return null;
+      const tries = [];
+      if (GT_KEY) {
         tries.push(async () => {
-          const r = await axios.get(`https://${host}/translate_a/single`, {
-            params: { client: "gtx", sl, tl, dt: "t", q: text }, timeout: 10000,
-            headers: { "User-Agent": "Mozilla/5.0" },
+          const r = await axios.post("https://translation.googleapis.com/language/translate/v2",
+            { q: text, source: sl, target: tl, format: "text" }, { params: { key: GT_KEY }, timeout: 10000 });
+          return r.data?.data?.translations?.[0]?.translatedText || null;
+        });
+      } else {
+        for (const host of ["translate.googleapis.com", "translate.google.com"]) {
+          tries.push(async () => {
+            const r = await axios.get(`https://${host}/translate_a/single`, {
+              params: { client: "gtx", sl, tl, dt: "t", q: text }, timeout: 10000,
+              headers: { "User-Agent": "Mozilla/5.0" },
+            });
+            const parts = r.data?.[0];
+            return Array.isArray(parts) ? parts.map((p) => p?.[0] || "").join("") : null;
           });
-          const parts = r.data?.[0];
-          return Array.isArray(parts) ? parts.map((p) => p?.[0] || "").join("") : null;
+        }
+        tries.push(async () => {
+          const r = await axios.get("https://api.mymemory.translated.net/get", { params: { q: text, langpair: `${sl}|${tl}` }, timeout: 10000 });
+          const t = r.data?.responseData?.translatedText;
+          return t && !/MYMEMORY WARNING|QUERY LENGTH/i.test(t) ? t : null;
         });
       }
-      tries.push(async () => {
-        const r = await axios.get("https://api.mymemory.translated.net/get", { params: { q: text, langpair: `${sl}|${tl}` }, timeout: 10000 });
-        const t = r.data?.responseData?.translatedText;
-        return t && !/MYMEMORY WARNING|QUERY LENGTH/i.test(t) ? t : null;
-      });
-    }
-    for (const fn of tries) {
-      try {
-        const out = await fn();
-        if (out && out.trim()) { lastErr = ""; return out; }
-      } catch (e) {
-        lastErr = `${e.response?.status || ""} ${e.message}`.trim();
+      let limited = false;
+      for (const fn of tries) {
+        try {
+          const out = await fn();
+          if (out && out.trim()) { lastErr = ""; backoff = 0; return out; }
+        } catch (e) {
+          lastErr = `${e.response?.status || ""} ${e.message}`.trim();
+          if (e.response?.status === 429) { limited = true; break; }
+        }
       }
+      if (limited) {
+        backoff = Math.min(Math.max(backoff * 2, 30000), 600000);
+        blockedUntil = Date.now() + backoff;
+        console.error(`i18n mt rate-limited, ${Math.round(backoff / 1000)}s বিশ্রাম`);
+      } else {
+        blockedUntil = Date.now() + 15000; // সবগুলো ব্যর্থ হলে ১৫ সেকেন্ড বিশ্রাম
+        console.error("i18n mt failed:", lastErr);
+      }
+      return null;
+    } finally {
+      release();
     }
-    console.error("i18n mt failed:", lastErr);
-    blockedUntil = Date.now() + 15000; // সবগুলো ব্যর্থ হলে ১৫ সেকেন্ড বিশ্রাম
-    return null;
   }
   async function diag() {
     blockedUntil = 0;
+    backoff = 0;
     const en = await mt("আপনার ব্যালেন্স", "bn", "en");
     const hi = await mt("আপনার ব্যালেন্স", "bn", "hi");
     return { en, hi, lastErr, officialKey: !!GT_KEY };
