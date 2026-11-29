@@ -28,6 +28,8 @@ import axios from "axios";
 import FormData from "form-data";
 import { createNumberPanel } from "./number_panel.js";
 import { createI18n, LANGS, LANG_CODES, NT } from "./i18n.js";
+import { createTools } from "./tools.js";
+import { createShop } from "./shop.js";
 
 /* ------------------------------------------------------------------ */
 /*  KEEP-ALIVE HTTP SERVER (Render + UptimeRobot)                      */
@@ -98,15 +100,14 @@ const BTN = {
   history: "📜 History",
   refer: "🎁 Refer",
   number: "📱 NUMBER PANEL",
+  shop: "🛍 ADQ-SHOP",
   lang: "🌐 Language",
 };
 const ABTN = {
   stats: "📊 Stats",
   users: "👥 Users",
   files: "📥 All Files",
-  bad: "🎯 Process Good",
   wd: "💸 Withdrawals",
-  badges: "🎖️ Badges",
   bc: "📢 Broadcast",
   settings: "⚙️ Settings",
   tasks: "🎯 Tasks",
@@ -124,16 +125,13 @@ const PERMS = {
   files: "📥 All Files",
   process: "🎯 Process Good",
   wd: "💸 Withdrawals",
-  badges: "🎖️ Badges",
   bc: "📢 Broadcast",
   settings: "⚙️ Settings",
   tasks: "🎯 Tasks",
   manage: "👤 User Manage",
   otp: "📱 OTP Admin",
-};
-const PERM_BTN = {
-  stats: ABTN.stats, users: ABTN.users, files: ABTN.files, process: ABTN.bad, wd: ABTN.wd, badges: ABTN.badges,
-  bc: ABTN.bc, settings: ABTN.settings, tasks: ABTN.tasks, manage: ABTN.manage, otp: ABTN.otp,
+  shop: "🛍 Shop",
+  storage: "🗄 Storage",
 };
 
 // Telegram button রঙ: "success" = সবুজ, "danger" = লাল, "primary" = নীল
@@ -155,8 +153,9 @@ const buildMainMenu = (isStaff) => {
     [BTN.withdraw, BTN.leaderboard],
     [BTN.profile, BTN.history],
     [BTN.refer, BTN.number],
-    isStaff ? [BTN.lang, ABTN.panel] : [BTN.lang],
+    [BTN.shop, BTN.lang],
   ];
+  if (isStaff) rows.push([ABTN.panel]);
   return Markup.keyboard(rows.map((row) => row.map(kbBtn))).resize();
 };
 
@@ -193,8 +192,8 @@ const fmtDate = (v) => {
 };
 
 const money = (n) => {
-  const r = Math.round((Number(n) || 0) * 100) / 100;
-  return Number.isInteger(r) ? String(r) : r.toFixed(2);
+  const r = Math.round((Number(n) || 0) * 1000) / 1000;
+  return r.toFixed(3).replace(/\.?0+$/, "");
 };
 const tk = (n) => `৳${money(n)}`;
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -291,18 +290,9 @@ const isStaff = async (id) => {
 };
 const userKb = async (id) => kbx(buildMainMenu(await isStaff(id)));
 
+// অ্যাডমিন প্যানেল এখন একটাই inline hub — রিপ্লাই কিবোর্ডে শুধু মূল মেনু থাকে
 async function adminMenuFor(id) {
-  const u = await getUser(id);
-  const owner = u?.role === "admin";
-  const sub = u?.role === "subadmin";
-  const btns = Object.keys(PERM_BTN)
-    .filter((k) => owner || (sub && u.perms?.[k] === true))
-    .map((k) => PERM_BTN[k]);
-  if (owner) btns.push(ABTN.subs);
-  const rows = [];
-  for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
-  rows.push([ABTN.back]);
-  return Markup.keyboard(rows.map((r) => r.map(kbBtn))).resize();
+  return buildMainMenu(await isStaff(id));
 }
 
 async function needUser(ctx) {
@@ -344,6 +334,12 @@ const adminCb = (fn, perm) =>
     }
     return fn(ctx, next);
   });
+
+const HUB = new Map();
+function hubHears(label, handler) {
+  bot.hears(label, handler);
+  HUB.set(label, handler);
+}
 
 const busy = new Set();
 function runBg(ctx, fn, lock = true) {
@@ -393,16 +389,72 @@ async function fetchTasks() {
 }
 const fetchOpenTasks = async () => (await fetchTasks()).filter((t) => taskState(t) === "open");
 
+const pad2 = (n) => String(n).padStart(2, "0");
+function leftText(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60;
+  return `${d ? d + "d " : ""}${pad2(h)}:${pad2(m)}:${pad2(x)}`;
+}
 function taskText(t) {
   const ms = [...(t.milestones || [])].sort((a, b) => a.target - b.target);
   const st = taskState(t);
-  let s = `${hd("📋", esc(t.title))}\n${stateText[st]}\n\n${esc(t.description || "")}\n\n💰 <b>Rate:</b> ৳${money(t.pricePerAccount)}/account\n`;
+  const e = toDate(t.endTime), sT = toDate(t.startTime);
+  let count = "";
+  if (st === "open" && e) count = `\n⏳ বাকি সময়: <b>${leftText(e.getTime() - Date.now())}</b>`;
+  else if (st === "upcoming" && sT) count = `\n⏳ শুরু হতে: <b>${leftText(sT.getTime() - Date.now())}</b>`;
+  let s = `${hd("📋", esc(t.title))}\n${stateText[st]}${count}\n\n${esc(t.description || "")}\n\n💰 <b>Rate:</b> ৳${money(t.pricePerAccount)}/account\n`;
   if (ms.length) {
     s += `🔥 <b>Milestones:</b>\n${ms.map((m) => `  • ${m.target}+ = ৳${money(m.price)}`).join("\n")}\n`;
   }
   s += `\n⏰ শুরু: ${fmtDate(t.startTime)}\n⏰ শেষ: ${fmtDate(t.endTime)}\n`;
   if (t.rules) s += `\n📜 <b>Rules:</b>\n${esc(t.rules)}`;
   return s.slice(0, 4000);
+}
+const taskUserKb = (t) => {
+  const st = taskState(t);
+  return Markup.inlineKeyboard([
+    [st === "open" ? ib("Submit File", `sub:${t.id}`, "success") : ib(st === "upcoming" ? "⏳ Not started" : "🔴 Closed", `sub:${t.id}`, "danger")],
+    [ib("⬅️ Back", `task_plat:${t.platform || "Other"}`, "danger")],
+  ]);
+};
+
+/* ---- 🔄 LIVE VIEW: গুরুত্বপূর্ণ মেসেজ নিজে নিজে আপডেট হয় (ব্যালেন্স, কাউন্টডাউন ইত্যাদি) ---- */
+const live = new Map();
+const LIVE_MAX = 200, LIVE_LIFE = 15 * 60 * 1000;
+let liveFlood = 0;
+function liveReg(chatId, mid, build, ms = 6000) {
+  const mine = [...live.entries()].filter(([, v]) => v.chatId === chatId);
+  if (mine.length >= 3) live.delete(mine[0][0]);
+  if (live.size >= LIVE_MAX) live.delete(live.keys().next().value);
+  live.set(`${chatId}:${mid}`, { chatId, mid, build, ms, last: Date.now(), born: Date.now(), hash: "" });
+}
+async function liveTick() {
+  if (Date.now() < liveFlood || !live.size) return;
+  const now = Date.now();
+  let n = 0;
+  for (const [key, v] of [...live]) {
+    if (now - v.born > LIVE_LIFE) { live.delete(key); continue; }
+    if (now - v.last < v.ms) continue;
+    if (n >= 15) break;
+    v.last = now;
+    try {
+      const out = await v.build();
+      if (!out) { live.delete(key); continue; }
+      const h = out.text + JSON.stringify(out.kb?.reply_markup || "");
+      if (h === v.hash) continue;
+      n++;
+      await bot.telegram.editMessageText(v.chatId, v.mid, undefined, out.text, {
+        parse_mode: "HTML", ...(out.kb ? { reply_markup: out.kb.reply_markup } : {}), link_preview_options: { is_disabled: true },
+      });
+      v.hash = h;
+    } catch (e) {
+      const d = String(e.description || e.message || "");
+      if (/not modified/i.test(d)) continue;
+      const m = d.match(/retry after (\d+)/i);
+      if (m) { liveFlood = Date.now() + (parseInt(m[1]) + 1) * 1000; return; }
+      if (/message to edit not found|chat not found|can't be edited|blocked|MESSAGE_ID_INVALID/i.test(d)) live.delete(key);
+    }
+  }
 }
 
 const DEFAULT_FIELDS = [
@@ -548,7 +600,7 @@ function rowKeyOf(task, item, cells) {
 /* ------------------------------------------------------------------ */
 /*  🌐 LANGUAGE                                                        */
 /* ------------------------------------------------------------------ */
-const I18N = createI18n({ db, labels: ALL_LABELS });
+const I18N = createI18n({ db, labels: ALL_LABELS, langLabel: BTN.lang });
 
 function langKb() {
   const btns = LANGS.map(([code, flag, name]) => ib(`${NT}${flag} ${name}`, `lang:${code}`, code === "bn" || code === "en" ? "success" : "primary"));
@@ -578,6 +630,11 @@ bot.action(
     return ctx.reply("✅ ভাষা সেট হয়েছে।\n\n📱 <b>মেইন মেনু</b>", await userKb(ctx.from.id));
   })
 );
+
+bot.command("i18ntest", adminOnly(async (ctx) => {
+  const r = await I18N.diag();
+  return ctx.reply(`🌐 Translate Test\n\nGoogle API Key: ${r.officialKey ? "✅" : "❌ (ফ্রি endpoint)"}\nbn→en: ${r.en || "❌ ব্যর্থ"}\nbn→hi: ${r.hi || "❌ ব্যর্থ"}\n${r.lastErr ? "\nসর্বশেষ error: " + r.lastErr : ""}`);
+}));
 
 /* ------------------------------------------------------------------ */
 /*  GLOBAL MIDDLEWARE                                                  */
@@ -742,13 +799,16 @@ async function cmdTasks(ctx) {
   return ctx.reply(TASK_LIST_HEAD, kbx(platformsKb(tasks)));
 }
 
+function tkd(n) { return TOOLS.tkd(n); }
+const balanceText = (u) =>
+  `${hd("💰", "ব্যালেন্স")}\n💰 Task Balance: <b>${tkd(u.balance)}</b>\n📱 OTP Balance: <b>${tkd(u.otpBalance)}</b> (OTP: ${u.otpCount || 0})\n🛍 Shop Balance: <b>${tkd(u.shopBalance)}</b>\n\n🟢 Good: ${u.totalGood || 0}\n🔴 Bad: ${u.totalBad || 0}\n🟡 Pending: ${u.totalPending || 0}\n\n${TOOLS.rateLine()}\n<i>🔄 এই মেসেজ নিজে নিজে আপডেট হয়</i>`;
 async function cmdBalance(ctx) {
   const u = await needUser(ctx);
   if (!u) return;
-  return ctx.reply(
-    `${hd("💰", "ব্যালেন্স")}\nTask Balance: <b>${tk(u.balance)}</b>\n📱 OTP Balance: <b>${tk(u.otpBalance)}</b> (OTP: ${u.otpCount || 0})\n\n🟢 Good: ${u.totalGood || 0}\n🔴 Bad: ${u.totalBad || 0}\n🟡 Pending: ${u.totalPending || 0}`,
-    { parse_mode: "HTML" }
-  );
+  const m = await ctx.reply(balanceText(u), { parse_mode: "HTML" });
+  const uid = ctx.from.id;
+  liveReg(ctx.chat.id, m.message_id, async () => ({ text: balanceText(await getUser(uid)) }), 8000);
+  return m;
 }
 
 async function getReferCommission() {
@@ -817,12 +877,18 @@ async function cmdLeaderboard(ctx) {
   return ctx.reply(`${hd("🏆", "Top 20")}\n${lines.join("\n")}\n\n<i>OTP Leaderboard: NUMBER PANEL → Leaderboard</i>`, { parse_mode: "HTML" });
 }
 
+const profileText = (u) => {
+  let s = `${hd("👤", "প্রোফাইল")}\n👤 নাম: <b>${esc(u.username)}</b>\n🆔 UID: <code>${u.telegramId ?? u.id}</code>\n\n💰 Task Balance: <b>${tkd(u.balance)}</b>\n📱 OTP Balance: <b>${tkd(u.otpBalance)}</b> (OTP: ${u.otpCount || 0})\n🛍 Shop Balance: <b>${tkd(u.shopBalance)}</b>\n🟢 Good: ${u.totalGood || 0}   🔴 Bad: ${u.totalBad || 0}\n\n🎁 Refer Code: <code>${esc(u.myReferCode)}</code>\n📅 জয়েন: ${fmtDate(u.createdAt)}`;
+  if (u.customBadge) s += `\n🎖️ Badge: ${esc(u.customBadge)}`;
+  return s;
+};
 async function cmdProfile(ctx) {
   const u = await needUser(ctx);
   if (!u) return;
-  let s = `${hd("👤", "প্রোফাইল")}\n👤 নাম: <b>${esc(u.username)}</b>\n🆔 UID: <code>${u.telegramId ?? u.id}</code>\n\n💰 Task Balance: <b>${tk(u.balance)}</b>\n📱 OTP Balance: <b>${tk(u.otpBalance)}</b> (OTP: ${u.otpCount || 0})\n🟢 Good: ${u.totalGood || 0}   🔴 Bad: ${u.totalBad || 0}\n\n🎁 Refer Code: <code>${esc(u.myReferCode)}</code>\n📅 জয়েন: ${fmtDate(u.createdAt)}`;
-  if (u.customBadge) s += `\n🎖️ Badge: ${esc(u.customBadge)}`;
-  return ctx.reply(s, { parse_mode: "HTML" });
+  const m = await ctx.reply(profileText(u), { parse_mode: "HTML" });
+  const uid = ctx.from.id;
+  liveReg(ctx.chat.id, m.message_id, async () => ({ text: profileText(await getUser(uid)) }), 10000);
+  return m;
 }
 
 async function cmdHistory(ctx) {
@@ -893,8 +959,16 @@ async function cmdSetWallet(ctx) {
 /* ------------------------------------------------------------------ */
 /*  📱 NUMBER PANEL (number_panel.js)                                  */
 /* ------------------------------------------------------------------ */
+const TOOLS = createTools({
+  bot, db, Markup, ib, edit, screen, esc, tk, can, adminCb, Timestamp, commitOps, hd, NT, setSession, clearSession, round2,
+});
+const SHOP = createShop({
+  bot, db, FieldValue, Timestamp, Markup, ib, kbx, edit, screen, esc, tk, tkd, usdt: TOOLS.usdt, rate: TOOLS.rate, round2, bn2en,
+  userRef, getUser, needUser, can, adminCb, setSession, clearSession, getSession, safe, hd, fmtDate, commitOps, dm,
+  ExcelJS, XLSX, downloadTg, extOf,
+});
 const NP = createNumberPanel({
-  bot, db, FieldValue, Timestamp, Markup, ib, kbx, edit, esc, tk, round2, bn2en, METHODS,
+  bot, db, FieldValue, Timestamp, Markup, ib, kbx, edit, esc, tk, tkd, round2, bn2en, METHODS,
   userRef, getUser, needUser, isAdmin: (id) => can(id, "otp"), getWdConfig, normAccount, accountPrompt,
   setSession, clearSession, getSession, safe,
   adminOnly: (fn) => adminOnly(fn, "otp"),
@@ -913,6 +987,7 @@ const USER_ROUTES = [
   ["history", BTN.history, cmdHistory],
   ["refer", BTN.refer, cmdRefer],
   ["number", BTN.number, (ctx) => NP.open(ctx)],
+  ["shop", BTN.shop, (ctx) => SHOP.open(ctx)],
   ["language", BTN.lang, cmdLanguage],
   ["wallet", null, cmdWallet],
   ["help", null, cmdHelp],
@@ -955,12 +1030,17 @@ bot.action(
     const snap = await db.collection("tasks").doc(ctx.match[1]).get();
     if (!snap.exists) return ctx.reply("❌ টাস্কটি পাওয়া যায়নি।");
     const t = { id: snap.id, ...snap.data() };
-    const st = taskState(t);
-    const kb = Markup.inlineKeyboard([
-      [st === "open" ? ib("Submit File", `sub:${t.id}`, "success") : ib(st === "upcoming" ? "⏳ Not started" : "🔴 Closed", `sub:${t.id}`, "danger")],
-      [ib("⬅️ Back", `task_plat:${t.platform || "Other"}`, "danger")],
-    ]);
-    return edit(ctx, taskText(t), kb);
+    await edit(ctx, taskText(t), taskUserKb(t));
+    const mid = ctx.callbackQuery?.message?.message_id;
+    if (mid) {
+      const tid = t.id;
+      liveReg(ctx.chat.id, mid, async () => {
+        const s2 = await db.collection("tasks").doc(tid).get();
+        if (!s2.exists) return null;
+        const t2 = { id: s2.id, ...s2.data() };
+        return { text: taskText(t2), kb: taskUserKb(t2) };
+      }, 5000);
+    }
   })
 );
 
@@ -1259,12 +1339,48 @@ bot.action(
 /* ------------------------------------------------------------------ */
 /*  ADMIN PANEL (মূল Admin + Sub Admin)                                */
 /* ------------------------------------------------------------------ */
+const HUB_KEYS = { stats: ABTN.stats, users: ABTN.users, files: ABTN.files, wd: ABTN.wd, bc: ABTN.bc, settings: ABTN.settings, tasks: ABTN.tasks, manage: ABTN.manage, subs: ABTN.subs };
+const HUB_ITEMS = [
+  ["stats", "📊 Stats", "ap:stats", "success"], ["users", "👥 Users", "ap:users", "primary"],
+  ["files", "📥 All Files", "ap:files", "danger"], ["wd", "💸 Withdrawals", "ap:wd", "success"],
+  ["tasks", "🎯 Tasks", "ap:tasks", "primary"], ["manage", "👤 User Manage", "ap:manage", "primary"],
+  ["bc", "📢 Broadcast", "ap:bc", "danger"], ["settings", "⚙️ Settings", "ap:settings", "primary"],
+  ["otp", "📱 OTP Admin", "npa_home", "success"], ["shop", "🛍 Shop", "sha_home", "success"],
+  ["shop", "💳 Shop Deposits", "sha_deps", "primary"], ["settings", "💱 USDT Rate", "ur_home", "primary"],
+  ["storage", "🗄 Storage", "st_home", "danger"], ["owner", "👮 Sub Admins", "ap:subs", "primary"],
+];
+async function hubView(id) {
+  const u = await getUser(id);
+  const owner = u?.role === "admin";
+  const sub = u?.role === "subadmin";
+  const ok = (perm) => owner || (sub && perm !== "owner" && u.perms?.[perm] === true);
+  const btns = HUB_ITEMS.filter(([perm]) => ok(perm)).map(([, label, cb, st]) => ib(label, cb, st));
+  const rows = [];
+  for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
+  const counts = { wd: 0, dep: 0 };
+  try {
+    counts.wd = (await db.collection("withdrawals").where("status", "==", "pending").count().get()).data().count;
+    counts.dep = (await db.collection("shop_deposits").where("status", "==", "pending").count().get()).data().count;
+  } catch { /* ignore */ }
+  return {
+    text: `${hd("🛠️", owner ? "Admin Panel" : "Sub Admin Panel")}\n🟡 Pending Withdraw: <b>${counts.wd}</b>   💳 Shop Deposit: <b>${counts.dep}</b>\n\n<i>সব ফিচার একসাথে নিচে। ${owner ? "" : "আপনার অনুমতি অনুযায়ী বাটন দেখানো হচ্ছে।"}</i>`,
+    kb: Markup.inlineKeyboard(rows.length ? rows : [[ib("🔒 কোনো অনুমতি নেই", "sh_noop", "danger")]]),
+  };
+}
 const openAdminPanel = async (ctx) => {
   if (!(await isStaff(ctx.from.id))) return ctx.reply("❌ Unknown command.", await userKb(ctx.from.id));
-  return ctx.reply(`${hd("🛠️", "Admin Panel")}\nআপনার অনুমতি অনুযায়ী বাটন নিচে দেখানো হচ্ছে।`, kbx(await adminMenuFor(ctx.from.id)));
+  const v = await hubView(ctx.from.id);
+  return screen(ctx, v.text, v.kb);
 };
 bot.command("adqincomezone", safe(openAdminPanel));
 bot.hears(ABTN.panel, safe(openAdminPanel));
+bot.action("ap_hub", safe(async (ctx) => { await ctx.answerCbQuery().catch(() => {}); return openAdminPanel(ctx); }));
+bot.action(/^ap:([a-z]+)$/, safe(async (ctx) => {
+  const h = HUB.get(HUB_KEYS[ctx.match[1]]);
+  if (!h) return ctx.answerCbQuery();
+  await ctx.answerCbQuery().catch(() => {});
+  return h(ctx);
+}));
 
 bot.hears(
   ABTN.back,
@@ -1272,7 +1388,7 @@ bot.hears(
 );
 
 /* ---- Stats ---- */
-bot.hears(
+hubHears(
   ABTN.stats,
   adminOnly(async (ctx) => {
     const [tasks, usersCnt, subsCnt, wdCnt, balSnap] = await Promise.all([
@@ -1292,7 +1408,7 @@ bot.hears(
 );
 
 /* ---- Users ---- */
-bot.hears(
+hubHears(
   ABTN.users,
   adminOnly(async (ctx) => {
     const snap = await db.collection("users").orderBy("totalGood", "desc").limit(20).get();
@@ -1337,7 +1453,7 @@ async function pendingFilesByTask() {
 }
 
 /* ---- All Files ---- */
-bot.hears(
+hubHears(
   ABTN.files,
   adminOnly(async (ctx) => {
     const { total, groups } = await pendingFilesByTask();
@@ -1353,7 +1469,7 @@ bot.hears(
     const msg = `${hd("📥", "All Pending Files")}\nমোট ${total}টি ফাইল (${groups.length}টা task)\n\n${totalsBlock(allRows, 0, 0, 0)}\n${HDR}${list}`;
     const kb = Markup.inlineKeyboard(
       groups.slice(0, 50).map((g) => [
-        ib(`${NT}${String(g.title || "").slice(0, 30)} (${g.files.length} files)`, `af_task:${g.taskId}`, "danger"),
+        ib(`${NT}${String(g.title || "").slice(0, 24)} (${g.files.length}) · ${fmtDate(g.files[0].uploadedAt).slice(0, 6)}`, `af_task:${g.taskId}`, "danger"),
       ])
     );
     return ctx.reply(msg.slice(0, 4000), kbx(kb));
@@ -1393,10 +1509,9 @@ bot.action(
       msg += `\n${i + 1}. 👤 <b>${esc(u.username)}</b>\n   📄 ${u.count} ফাইল • 📊 ${u.rows} rows\n   🕐 ${fmtDate(u.last)}\n`;
     });
     if (usersList.length > shown.length) msg += `\n… আরও ${usersList.length - shown.length} জন ইউজার`;
-    const kb = Markup.inlineKeyboard([
-      [ib("Download All (Combined)", `af_dl:${taskId}`, "success")],
-      [ib("Process Good File", `pb_start:${taskId}`, "success")],
-    ]);
+    const kbRows = [[ib("📥 Download File", `af_dl:${taskId}`, "success")]];
+    if (await can(ctx.from.id, "process")) kbRows.push([ib("🎯 Process Good", `pb_start:${taskId}`, "danger")]);
+    const kb = Markup.inlineKeyboard(kbRows);
     return edit(ctx, msg.slice(0, 4000), kb);
   }, "files")
 );
@@ -1474,19 +1589,6 @@ bot.action(
 );
 
 /* ---- Process Good ---- */
-bot.hears(
-  ABTN.bad,
-  adminOnly(async (ctx) => {
-    const { total, groups } = await pendingFilesByTask();
-    if (!total) return ctx.reply("📭 কোনো pending file নেই।");
-    const kb = Markup.inlineKeyboard(
-      groups.slice(0, 50).map((g) => [
-        ib(`${NT}${String(g.title || "").slice(0, 30)} (${g.files.length})`, `pb_start:${g.taskId}`, "primary"),
-      ])
-    );
-    return ctx.reply(`${hd("🎯", "Process Good")}\nকোন task-এর good file প্রসেস করবেন?`, kbx(kb));
-  }, "process")
-);
 
 bot.action(
   /^pb_start:(.+)$/,
@@ -1719,7 +1821,7 @@ async function processBad(ctx, session) {
 }
 
 /* ---- Withdrawals (Task + OTP দুটোই এখানে আসে) ---- */
-bot.hears(
+hubHears(
   ABTN.wd,
   adminOnly(async (ctx) => {
     const snap = await db.collection("withdrawals").where("status", "==", "pending").get();
@@ -1807,17 +1909,9 @@ bot.action(
   }, "wd")
 );
 
-/* ---- Badges ---- */
-bot.hears(
-  ABTN.badges,
-  adminOnly(async (ctx) => {
-    await setSession(ctx.from.id, { action: "badge_username" });
-    return ctx.reply("🎖️ কার badge দিতে চান? Username লিখুন:");
-  }, "badges")
-);
 
 /* ---- Broadcast (টেক্সট / ছবি / ভিডিও) ---- */
-bot.hears(
+hubHears(
   ABTN.bc,
   adminOnly(async (ctx) => {
     await setSession(ctx.from.id, { action: "bc_compose" });
@@ -1924,7 +2018,7 @@ async function renderSettings() {
   return { text, kb };
 }
 
-bot.hears(
+hubHears(
   ABTN.settings,
   adminOnly(async (ctx) => {
     const { text, kb } = await renderSettings();
@@ -2018,17 +2112,19 @@ const userCard = (u) => {
   return (
     `${hd("👤", esc(u.username))}\n🆔 UID: <code>${u.id}</code>\n` +
     (u.telegramUsername ? `📛 @${esc(u.telegramUsername)}\n` : "") +
-    `💰 Balance: ${tk(u.balance)}\n📱 OTP Balance: ${tk(u.otpBalance)} (OTP: ${u.otpCount || 0})\n🟢 Good: ${u.totalGood || 0}  🔴 Bad: ${u.totalBad || 0}  🟡 Pending: ${u.totalPending || 0}\n💳 Wallet: ${esc(w || "নেই")}`
+    `💰 Balance: ${tkd(u.balance)}\n📱 OTP Balance: ${tkd(u.otpBalance)} (OTP: ${u.otpCount || 0})\n🛍 Shop Balance: ${tkd(u.shopBalance)}\n🟢 Good: ${u.totalGood || 0}  🔴 Bad: ${u.totalBad || 0}  🟡 Pending: ${u.totalPending || 0}\n💳 Wallet: ${esc(w || "নেই")}`
   );
 };
 const userCardKb = (id) =>
   Markup.inlineKeyboard([
     [ib("➕ Balance যোগ", `um_add:${id}`, "success"), ib("➖ Balance কাটুন", `um_sub:${id}`, "danger")],
+    [ib("➕ Shop Balance", `um_sadd:${id}`, "success"), ib("➖ Shop Balance", `um_ssub:${id}`, "danger")],
+    [ib("✏️ Good", `um_set:${id}:good`, "success"), ib("✏️ Bad", `um_set:${id}:bad`, "danger"), ib("✏️ Pending", `um_set:${id}:pending`, "primary")],
     [ib("📱 OTP Balance/Rate (OTP Admin)", `npa_u_${id}`, "success")],
     [ib("🔁 নতুন Telegram ID-তে সরান", `um_mv:${id}`, "primary")],
   ]);
 
-bot.hears(
+hubHears(
   ABTN.manage,
   adminOnly(async (ctx) => {
     await setSession(ctx.from.id, { action: "um_search" });
@@ -2049,15 +2145,32 @@ bot.action(
 );
 
 bot.action(
-  /^um_(add|sub):(.+)$/,
+  /^um_(add|sub|sadd|ssub):(.+)$/,
   adminCb(async (ctx) => {
     await ctx.answerCbQuery();
     const [, op, uid] = ctx.match;
     const u = await getUser(uid);
     if (!u) return edit(ctx, "❌ user পাওয়া যায়নি।");
-    await setSession(ctx.from.id, { action: "um_amount", op, uid });
+    const field = op.startsWith("s") ? "shopBalance" : "balance";
+    await setSession(ctx.from.id, { action: "um_amount", op: op.endsWith("add") ? "add" : "sub", uid, field });
     return ctx.reply(
-      `${op === "add" ? "➕ যোগ" : "➖ কাটা"} — <b>${esc(u.username)}</b> (এখন ${tk(u.balance)})\n\nকত টাকা? (শুধু সংখ্যা, বাতিল: /menu)`,
+      `${op.endsWith("add") ? "➕ যোগ" : "➖ কাটা"} ${field === "shopBalance" ? "(🛍 Shop Balance)" : "(💰 Task Balance)"} — <b>${esc(u.username)}</b> (এখন ${tk(u[field])})\n\nকত টাকা? (শুধু সংখ্যা, বাতিল: /menu)`,
+      { parse_mode: "HTML" }
+    );
+  }, "manage")
+);
+
+bot.action(
+  /^um_set:(\d+):(good|bad|pending)$/,
+  adminCb(async (ctx) => {
+    await ctx.answerCbQuery();
+    const [, uid, kind] = ctx.match;
+    const u = await getUser(uid);
+    if (!u) return edit(ctx, "❌ user পাওয়া যায়নি।");
+    const cur = { good: u.totalGood, bad: u.totalBad, pending: u.totalPending }[kind] || 0;
+    await setSession(ctx.from.id, { action: "um_cnt", uid, kind });
+    return ctx.reply(
+      `✏️ <b>${esc(u.username)}</b> — ${kind.toUpperCase()} এখন: <b>${cur}</b>\n\nনতুন সংখ্যা লিখুন (যেমন <code>120</code>)\nঅথবা যোগ/বিয়োগ: <code>+10</code> / <code>-5</code>\n\nবাতিল: /menu`,
       { parse_mode: "HTML" }
     );
   }, "manage")
@@ -2264,7 +2377,7 @@ async function adminTaskList() {
   return { text: `${head}\n${lines.join("\n")}`, kb };
 }
 
-bot.hears(
+hubHears(
   ABTN.tasks,
   adminOnly(async (ctx) => {
     const { text, kb } = await adminTaskList();
@@ -2280,7 +2393,7 @@ bot.action(
   }, "tasks")
 );
 
-const taskAdminText = (t) => `${taskText(t)}\n\n📝 Fields: ${esc((t.fields?.length ? t.fields : DEFAULT_FIELDS).map((f) => f.label || f.key).join(" | "))}`.slice(0, 4000);
+const taskAdminText = (t) => `${taskText(t)}${taskState(t) === "closed" ? "\n\n💡 বন্ধ task আবার চালু করলে নতুন ID-তে নতুন batch হবে (পুরনো ফাইল আলাদা থাকবে)।" : ""}\n\n📝 Fields: ${esc((t.fields?.length ? t.fields : DEFAULT_FIELDS).map((f) => f.label || f.key).join(" | "))}`.slice(0, 4000);
 const taskAdminKb = (id) =>
   Markup.inlineKeyboard([
     [ib("✏️ Title", `tkf:${id}:title`, "primary"), ib("💰 Price", `tkf:${id}:price`, "primary")],
@@ -2322,6 +2435,20 @@ bot.action(
   }, "tasks")
 );
 
+// বন্ধ task আবার চালু করলে নতুন ID-তে নতুন batch (পুরনো ফাইলের সাথে মিশবে না)
+async function reopenNew(oldId, over = {}) {
+  const snap = await db.collection("tasks").doc(oldId).get();
+  const t = snap.data();
+  const now = new Date();
+  const doc = { ...t, ...over, active: true, createdAt: Timestamp.now(), reopenedFrom: oldId };
+  delete doc.updatedAt;
+  const st = toDate(doc.startTime);
+  if (st && st > now) doc.startTime = Timestamp.fromDate(now);
+  const ref = await db.collection("tasks").add(doc);
+  await db.collection("tasks").doc(oldId).update({ active: false, replacedBy: ref.id, updatedAt: Timestamp.now() });
+  return ref.id;
+}
+
 // আবার চালু / সময় বাড়ানো: এখন থেকে N ঘণ্টা
 bot.action(
   /^tkx:([^:]+):(\d+)$/,
@@ -2331,7 +2458,13 @@ bot.action(
     const snap = await ref.get();
     if (!snap.exists) return ctx.answerCbQuery("❌ পাওয়া যায়নি।", { show_alert: true });
     const now = new Date();
-    const patch = { endTime: Timestamp.fromDate(new Date(now.getTime() + Number(hours) * 3600000)), active: true, updatedAt: Timestamp.now() };
+    const newEnd = Timestamp.fromDate(new Date(now.getTime() + Number(hours) * 3600000));
+    if (taskState(snap.data()) === "closed") {
+      const nid = await reopenNew(id, { endTime: newEnd });
+      await ctx.answerCbQuery("🟢 নতুন ID-তে চালু হয়েছে");
+      return showTaskAdmin(ctx, nid);
+    }
+    const patch = { endTime: newEnd, active: true, updatedAt: Timestamp.now() };
     const st = toDate(snap.data().startTime);
     if (st && st > now) patch.startTime = Timestamp.fromDate(now);
     await ref.update(patch);
@@ -2398,7 +2531,7 @@ async function subAdminView(ctx, id) {
     Markup.inlineKeyboard(rows));
 }
 
-bot.hears(ABTN.subs, adminOnly(async (ctx) => subAdminList(ctx)));
+hubHears(ABTN.subs, adminOnly(async (ctx) => subAdminList(ctx)));
 bot.action("sa_list", adminCb(async (ctx) => { await ctx.answerCbQuery(); return subAdminList(ctx); }));
 bot.action(/^sa_v:(\d+)$/, adminCb(async (ctx) => { await ctx.answerCbQuery(); return subAdminView(ctx, ctx.match[1]); }));
 bot.action(
@@ -2799,22 +2932,6 @@ bot.on(
         return ctx.reply(`🟢 Referral Commission সফলভাবে <b>${rate}%</b> সেট করা হয়েছে।`, { parse_mode: "HTML", ...kbx(await adminMenuFor(id)) });
       }
 
-      case "badge_username": {
-        if (!(await can(id, "badges"))) return denyStaff(ctx, id);
-        const q = await db.collection("users").where("username", "==", text).limit(1).get();
-        if (q.empty) return ctx.reply("❌ এই username-এর কোনো user পাওয়া যায়নি। আবার লিখুন:");
-        await setSession(id, { action: "badge_name", targetUid: q.docs[0].id });
-        return ctx.reply("🎖️ Badge নাম লিখুন (যেমন: CHAMPION):");
-      }
-
-      case "badge_name": {
-        if (!(await can(id, "badges"))) return denyStaff(ctx, id);
-        const badge = text.toUpperCase().slice(0, 20);
-        await userRef(s.targetUid).update({ customBadge: badge, customBadgeColor: "#fbbf24" });
-        await clearSession(id);
-        return ctx.reply("🟢 Badge set হয়েছে!", kbx(await adminMenuFor(id)));
-      }
-
       case "bc_compose": {
         if (!(await can(id, "bc"))) return denyStaff(ctx, id);
         await setSession(id, { action: "bc_confirm", msgId: ctx.message.message_id, chatId: ctx.chat.id });
@@ -2869,7 +2986,8 @@ bot.on(
           await db.runTransaction(async (tx) => {
             const sn = await tx.get(uref);
             if (!sn.exists) throw new Error("NO_USER");
-            const bal = Number(sn.get("balance")) || 0;
+            const fld = s.field || "balance";
+            const bal = Number(sn.get(fld)) || 0;
             const nb = s.op === "add" ? bal + amt : bal - amt;
             if (nb < 0) {
               const e = new Error("LOW");
@@ -2877,7 +2995,7 @@ bot.on(
               throw e;
             }
             after = round2(nb);
-            tx.update(uref, { balance: after });
+            tx.update(uref, { [fld]: after });
           });
         } catch (e) {
           if (e.message === "LOW") {
@@ -2897,6 +3015,32 @@ bot.on(
           `💰 <b>Balance আপডেট</b>\n\nAdmin আপনার ব্যালেন্সে ${tk(amt)} ${s.op === "add" ? "যোগ করেছে" : "কেটে নিয়েছে"}।\nনতুন Balance: ${tk(after)}`
         );
         return;
+      }
+
+      case "um_cnt": {
+        if (!(await can(id, "manage"))) return denyStaff(ctx, id);
+        const raw = bn2en(text).replace(/\s/g, "");
+        if (!/^[+-]?\d+$/.test(raw)) return ctx.reply("⚠️ সংখ্যা লিখুন। যেমন: 120 অথবা +10 / -5");
+        const field = { good: "totalGood", bad: "totalBad", pending: "totalPending" }[s.kind];
+        const uref = userRef(s.uid);
+        let after = 0;
+        try {
+          await db.runTransaction(async (tx) => {
+            const sn = await tx.get(uref);
+            if (!sn.exists) throw new Error("NO_USER");
+            const cur = Number(sn.get(field)) || 0;
+            const nv = /^[+-]/.test(raw) ? cur + Number(raw) : Number(raw);
+            after = Math.max(0, Math.floor(nv));
+            tx.update(uref, { [field]: after });
+          });
+        } catch (e) {
+          await clearSession(id);
+          return ctx.reply(e.message === "NO_USER" ? "❌ user পাওয়া যায়নি।" : ERR_MSG);
+        }
+        await clearSession(id);
+        await ctx.reply(`✅ ${s.kind.toUpperCase()} = <b>${after}</b>`, { parse_mode: "HTML", ...kbx(await adminMenuFor(id)) });
+        const full = await getUser(s.uid);
+        return ctx.reply(userCard(full), kbx(userCardKb(full.id)));
       }
 
       case "um_newid": {
@@ -2953,6 +3097,13 @@ bot.on(
             const st = s.field === "start" ? d : toDate(t.startTime);
             const en = s.field === "end" ? d : toDate(t.endTime);
             if (st && en && st >= en) return ctx.reply("❌ End time অবশ্যই Start-এর পরে হতে হবে।");
+            if (s.field === "end" && taskState(t) === "closed" && d.getTime() > Date.now()) {
+              const nid = await reopenNew(s.taskId, { endTime: Timestamp.fromDate(d) });
+              await clearSession(id);
+              await ctx.reply("✅ Task নতুন ID-তে আবার চালু হয়েছে — পুরনো ফাইলের সাথে মিশবে না।");
+              const ns = await db.collection("tasks").doc(nid).get();
+              return ctx.reply(taskAdminText({ id: nid, ...ns.data() }), kbx(taskAdminKb(nid)));
+            }
             patch[s.field === "start" ? "startTime" : "endTime"] = Timestamp.fromDate(d);
             if (s.field === "end") patch.active = true;
             break;
@@ -3006,6 +3157,8 @@ bot.on(
 
       default:
         if (String(s.action).startsWith("np")) return NP.handleText(ctx, s, text);
+        if (String(s.action).startsWith("shop_")) return SHOP.handleText(ctx, s, text);
+        if (String(s.action).startsWith("tool_")) return TOOLS.handleText(ctx, s, text);
         return next();
     }
   })
@@ -3043,6 +3196,9 @@ bot.on(
         return runBg(ctx, () => processBad(ctx, s));
       case "import_wait_file":
         return runBg(ctx, () => importBackup(ctx));
+      case "shop_pfile":
+      case "shop_stock":
+        return runBg(ctx, () => SHOP.handleDocument(ctx, s));
       default:
         return ctx.reply("⚠️ এখন ফাইলের দরকার নেই। /menu");
     }
@@ -3109,6 +3265,8 @@ async function startBot() {
 startBot();
 
 NP.start().catch((e) => console.error("NumberPanel start failed:", e.message));
+TOOLS.start().catch((e) => console.error("Tools start failed:", e.message));
+setInterval(() => liveTick().catch((e) => console.error("liveTick:", e.message)), 2500);
 
 (async () => {
   try {
@@ -3116,6 +3274,7 @@ NP.start().catch((e) => console.error("NumberPanel start failed:", e.message));
     await bot.telegram.setMyCommands([
       { command: "start", description: "অ্যাকাউন্ট তৈরি / শুরু" },
       { command: "menu", description: "মেইন মেনু" },
+      { command: "shop", description: "🛍 ADQ-SHOP" },
       { command: "language", description: "🌐 Language / ভাষা" },
       { command: "tasks", description: "টাস্ক লিস্ট" },
       { command: "number", description: "Number Panel (OTP আয়)" },
