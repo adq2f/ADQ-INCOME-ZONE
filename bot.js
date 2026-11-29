@@ -2104,6 +2104,8 @@ bot.command(
 /* ------------------------------------------------------------------ */
 /*  ADMIN: USER MANAGE                                                 */
 /* ------------------------------------------------------------------ */
+const BAL_LABEL = { balance: "💰 Task Balance", shopBalance: "🛍 Shop Balance", otpBalance: "📱 OTP Balance" };
+
 const userCard = (u) => {
   const w = Object.entries(u.wallets || {})
     .filter(([m, x]) => METHODS[m] && x?.number)
@@ -2118,7 +2120,10 @@ const userCard = (u) => {
 const userCardKb = (id) =>
   Markup.inlineKeyboard([
     [ib("➕ Balance যোগ", `um_add:${id}`, "success"), ib("➖ Balance কাটুন", `um_sub:${id}`, "danger")],
+    [ib("✏️ Balance Set", `um_bs:${id}:balance`, "primary")],
     [ib("➕ Shop Balance", `um_sadd:${id}`, "success"), ib("➖ Shop Balance", `um_ssub:${id}`, "danger")],
+    [ib("✏️ Shop Balance Set", `um_bs:${id}:shopBalance`, "primary")],
+    [ib("✏️ OTP Balance Set", `um_bs:${id}:otpBalance`, "primary")],
     [ib("✏️ Good", `um_set:${id}:good`, "success"), ib("✏️ Bad", `um_set:${id}:bad`, "danger"), ib("✏️ Pending", `um_set:${id}:pending`, "primary")],
     [ib("📱 OTP Balance/Rate (OTP Admin)", `npa_u_${id}`, "success")],
     [ib("🔁 নতুন Telegram ID-তে সরান", `um_mv:${id}`, "primary")],
@@ -2144,6 +2149,8 @@ bot.action(
   }, "manage")
 );
 
+// ➕/➖ Task Balance ও ➕/➖ Shop Balance
+// (আগের ভুল: "sub".startsWith("s") সত্য হওয়ায় ➖ Balance কাটুন আসলে Shop Balance থেকে কাটত)
 bot.action(
   /^um_(add|sub|sadd|ssub):(.+)$/,
   adminCb(async (ctx) => {
@@ -2151,10 +2158,26 @@ bot.action(
     const [, op, uid] = ctx.match;
     const u = await getUser(uid);
     if (!u) return edit(ctx, "❌ user পাওয়া যায়নি।");
-    const field = op.startsWith("s") ? "shopBalance" : "balance";
+    const field = op === "sadd" || op === "ssub" ? "shopBalance" : "balance";
     await setSession(ctx.from.id, { action: "um_amount", op: op.endsWith("add") ? "add" : "sub", uid, field });
     return ctx.reply(
-      `${op.endsWith("add") ? "➕ যোগ" : "➖ কাটা"} ${field === "shopBalance" ? "(🛍 Shop Balance)" : "(💰 Task Balance)"} — <b>${esc(u.username)}</b> (এখন ${tk(u[field])})\n\nকত টাকা? (শুধু সংখ্যা, বাতিল: /menu)`,
+      `${op.endsWith("add") ? "➕ যোগ" : "➖ কাটা"} (${BAL_LABEL[field]}) — <b>${esc(u.username)}</b> (এখন ${tk(u[field])})\n\nকত টাকা? (শুধু সংখ্যা, বাতিল: /menu)`,
+      { parse_mode: "HTML" }
+    );
+  }, "manage")
+);
+
+// ✏️ Balance Set (Task / Shop / OTP) — সরাসরি নির্দিষ্ট অঙ্কে বসানো
+bot.action(
+  /^um_bs:(\d+):(balance|shopBalance|otpBalance)$/,
+  adminCb(async (ctx) => {
+    await ctx.answerCbQuery();
+    const [, uid, field] = ctx.match;
+    const u = await getUser(uid);
+    if (!u) return edit(ctx, "❌ user পাওয়া যায়নি।");
+    await setSession(ctx.from.id, { action: "um_amount", op: "set", uid, field });
+    return ctx.reply(
+      `✏️ <b>SET</b> (${BAL_LABEL[field]}) — <b>${esc(u.username)}</b>\nএখন আছে: <b>${tk(u[field])}</b>\n\nনতুন ব্যালেন্স কত হবে? (শুধু সংখ্যা, ০ ও চলবে)\nবাতিল: /menu`,
       { parse_mode: "HTML" }
     );
   }, "manage")
@@ -2231,6 +2254,7 @@ async function moveUser(ctx, oldId, newId) {
     role: old.role === "admin" || nu?.role === "admin" ? "admin" : old.role === "subadmin" || nu?.role === "subadmin" ? "subadmin" : "user",
     balance: round2(sum("balance")),
     otpBalance: round2(sum("otpBalance")),
+    shopBalance: round2(sum("shopBalance")),
     otpCount: sum("otpCount"),
     otpReferEarning: round2(sum("otpReferEarning")),
     totalGood: sum("totalGood"),
@@ -2260,12 +2284,12 @@ async function moveUser(ctx, oldId, newId) {
   I18N.setLang(newId, data.lang);
 
   await ctx.reply(
-    `✅ <b>${nu ? "মার্জ সম্পন্ন!" : "সরানো সম্পন্ন!"}</b>\n\n👤 ${esc(old.username)}\n🆔 ${oldId} ➜ <code>${newId}</code>\n💰 Balance: ${nu ? `${tk(old.balance)} + ${tk(nu.balance)} = ${tk(data.balance)}` : tk(old.balance)}\n📱 OTP Balance: ${tk(data.otpBalance)}\n📋 ${subs.size} submissions • 💸 ${wds.size} withdrawals`,
+    `✅ <b>${nu ? "মার্জ সম্পন্ন!" : "সরানো সম্পন্ন!"}</b>\n\n👤 ${esc(old.username)}\n🆔 ${oldId} ➜ <code>${newId}</code>\n💰 Balance: ${nu ? `${tk(old.balance)} + ${tk(nu.balance)} = ${tk(data.balance)}` : tk(old.balance)}\n📱 OTP Balance: ${tk(data.otpBalance)}\n🛍 Shop Balance: ${tk(data.shopBalance)}\n📋 ${subs.size} submissions • 💸 ${wds.size} withdrawals`,
     { parse_mode: "HTML", reply_markup: (await adminMenuFor(ctx.from.id)).reply_markup }
   );
   await dm(
     newId,
-    `✅ <b>আপনার অ্যাকাউন্ট এই Telegram ID-তে সরানো হয়েছে!</b>\n\n💰 Balance: ${tk(data.balance)}\n📱 OTP Balance: ${tk(data.otpBalance)}\n🟢 Good: ${data.totalGood || 0}  🔴 Bad: ${data.totalBad || 0}\n\nমেনু দেখতে /menu দিন।`
+    `✅ <b>আপনার অ্যাকাউন্ট এই Telegram ID-তে সরানো হয়েছে!</b>\n\n💰 Balance: ${tk(data.balance)}\n📱 OTP Balance: ${tk(data.otpBalance)}\n🛍 Shop Balance: ${tk(data.shopBalance)}\n🟢 Good: ${data.totalGood || 0}  🔴 Bad: ${data.totalBad || 0}\n\nমেনু দেখতে /menu দিন।`
   );
 }
 
@@ -2976,19 +3000,21 @@ bot.on(
         return ctx.reply(`🔎 ${found.length}টি ফল — একজন বাছুন:`, kbx(kb));
       }
 
+      // ➕ যোগ / ➖ কাটা / ✏️ Set — Task / Shop / OTP যেকোনো ব্যালেন্স
       case "um_amount": {
         if (!(await can(id, "manage"))) return denyStaff(ctx, id);
         const amt = Number(bn2en(text).replace(/,/g, ""));
-        if (!Number.isFinite(amt) || amt <= 0) return ctx.reply("⚠️ শুধু সংখ্যা লিখুন। যেমন: 100");
+        const isSet = s.op === "set";
+        if (!Number.isFinite(amt) || amt < 0 || (!isSet && amt === 0)) return ctx.reply("⚠️ শুধু সংখ্যা লিখুন। যেমন: 100");
+        const fld = BAL_LABEL[s.field] ? s.field : "balance";
         const uref = userRef(s.uid);
         let after = 0;
         try {
           await db.runTransaction(async (tx) => {
             const sn = await tx.get(uref);
             if (!sn.exists) throw new Error("NO_USER");
-            const fld = s.field || "balance";
             const bal = Number(sn.get(fld)) || 0;
-            const nb = s.op === "add" ? bal + amt : bal - amt;
+            const nb = isSet ? amt : s.op === "add" ? bal + amt : bal - amt;
             if (nb < 0) {
               const e = new Error("LOW");
               e.bal = bal;
@@ -3000,7 +3026,7 @@ bot.on(
         } catch (e) {
           if (e.message === "LOW") {
             await clearSession(id);
-            return ctx.reply(`🔴 ইউজারের balance ${tk(e.bal)} — এর বেশি কাটা যাবে না।`);
+            return ctx.reply(`🔴 ইউজারের ${BAL_LABEL[fld]} ${tk(e.bal)} — এর বেশি কাটা যাবে না।\n(পুরো শূন্য করতে ✏️ Set দিয়ে 0 বসান)`);
           }
           if (e.message === "NO_USER") {
             await clearSession(id);
@@ -3009,11 +3035,16 @@ bot.on(
           throw e;
         }
         await clearSession(id);
-        await ctx.reply(`✅ ${s.op === "add" ? "যোগ" : "কাটা"} হয়েছে: ${tk(amt)}\n💰 নতুন balance: ${tk(after)}`, kbx(await adminMenuFor(id)));
+        const verb = isSet ? "সেট" : s.op === "add" ? "যোগ" : "কাটা";
+        await ctx.reply(`✅ ${BAL_LABEL[fld]} ${verb} হয়েছে: ${tk(amt)}\n💰 নতুন ব্যালেন্স: <b>${tk(after)}</b>`, { parse_mode: "HTML", ...kbx(await adminMenuFor(id)) });
         await dm(
           s.uid,
-          `💰 <b>Balance আপডেট</b>\n\nAdmin আপনার ব্যালেন্সে ${tk(amt)} ${s.op === "add" ? "যোগ করেছে" : "কেটে নিয়েছে"}।\nনতুন Balance: ${tk(after)}`
+          isSet
+            ? `💰 <b>Balance আপডেট</b>\n\nAdmin আপনার ${BAL_LABEL[fld]} ${tk(after)}-এ সেট করেছে।`
+            : `💰 <b>Balance আপডেট</b>\n\nAdmin আপনার ${BAL_LABEL[fld]}-এ ${tk(amt)} ${s.op === "add" ? "যোগ করেছে" : "কেটে নিয়েছে"}।\nনতুন ${BAL_LABEL[fld]}: ${tk(after)}`
         );
+        const full = await getUser(s.uid);
+        if (full) return ctx.reply(userCard(full), kbx(userCardKb(full.id)));
         return;
       }
 
@@ -3056,7 +3087,7 @@ bot.on(
         await setSession(id, { action: "um_mv_confirm", oldId: s.oldId, newId: nid });
         const kb = Markup.inlineKeyboard([[ib("হ্যাঁ, সরান", "um_mv_ok", "success"), ib("বাতিল", "um_no", "danger")]]);
         return ctx.reply(
-          `🔁 <b>নিশ্চিত করুন</b>\n\n👤 ${esc(oldU.username)}\n🆔 ${s.oldId} ➜ <code>${nid}</code>\n💰 Balance: ${newU ? `${tk(oldU.balance)} + ${tk(newU.balance)} = ${tk((Number(oldU.balance) || 0) + (Number(newU.balance) || 0))}` : tk(oldU.balance)}\n📱 OTP Balance: ${tk((Number(oldU.otpBalance) || 0) + (Number(newU?.otpBalance) || 0))}\n\n${newU ? "নতুন ID-তে আগে থেকেই অ্যাকাউন্ট আছে — দুটো মার্জ হবে (balance, OTP balance, Good/Bad, submissions, withdrawals সব যোগ হবে)। " : ""}পুরনো ID-র সব ডাটা নতুন ID-তে যাবে, আর পুরনো অ্যাকাউন্ট মুছে যাবে।`,
+          `🔁 <b>নিশ্চিত করুন</b>\n\n👤 ${esc(oldU.username)}\n🆔 ${s.oldId} ➜ <code>${nid}</code>\n💰 Balance: ${newU ? `${tk(oldU.balance)} + ${tk(newU.balance)} = ${tk((Number(oldU.balance) || 0) + (Number(newU.balance) || 0))}` : tk(oldU.balance)}\n📱 OTP Balance: ${tk((Number(oldU.otpBalance) || 0) + (Number(newU?.otpBalance) || 0))}\n🛍 Shop Balance: ${tk((Number(oldU.shopBalance) || 0) + (Number(newU?.shopBalance) || 0))}\n\n${newU ? "নতুন ID-তে আগে থেকেই অ্যাকাউন্ট আছে — দুটো মার্জ হবে (balance, OTP balance, Shop balance, Good/Bad, submissions, withdrawals সব যোগ হবে)। " : ""}পুরনো ID-র সব ডাটা নতুন ID-তে যাবে, আর পুরনো অ্যাকাউন্ট মুছে যাবে।`,
           kbx(kb)
         );
       }
