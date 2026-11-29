@@ -49,7 +49,7 @@ const enc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, 
 
 let installed = false;
 
-export function createI18n({ db, labels }) {
+export function createI18n({ db, labels, langLabel }) {
   const col = db.collection("i18n_cache");
   const als = new AsyncLocalStorage();
   const mem = new Map();
@@ -59,29 +59,50 @@ export function createI18n({ db, labels }) {
   let blockedUntil = 0;
 
   /* ---------------- machine translation ---------------- */
+  let lastErr = "";
   async function mt(text, sl, tl) {
     if (Date.now() < blockedUntil) return null;
-    try {
-      if (GT_KEY) {
-        const r = await axios.post(
-          "https://translation.googleapis.com/language/translate/v2",
-          { q: text, source: sl, target: tl, format: "text" },
-          { params: { key: GT_KEY }, timeout: 10000 }
-        );
+    const tries = [];
+    if (GT_KEY) {
+      tries.push(async () => {
+        const r = await axios.post("https://translation.googleapis.com/language/translate/v2",
+          { q: text, source: sl, target: tl, format: "text" }, { params: { key: GT_KEY }, timeout: 10000 });
         return r.data?.data?.translations?.[0]?.translatedText || null;
-      }
-      const r = await axios.get("https://translate.googleapis.com/translate_a/single", {
-        params: { client: "gtx", sl, tl, dt: "t", q: text },
-        timeout: 10000,
       });
-      const parts = r.data?.[0];
-      if (!Array.isArray(parts)) return null;
-      return parts.map((p) => p?.[0] || "").join("");
-    } catch (e) {
-      if (e.response?.status === 429 || e.response?.status === 403) blockedUntil = Date.now() + 60000;
-      console.error("i18n mt:", e.response?.status || "", e.message);
-      return null;
+    } else {
+      for (const host of ["translate.googleapis.com", "translate.google.com"]) {
+        tries.push(async () => {
+          const r = await axios.get(`https://${host}/translate_a/single`, {
+            params: { client: "gtx", sl, tl, dt: "t", q: text }, timeout: 10000,
+            headers: { "User-Agent": "Mozilla/5.0" },
+          });
+          const parts = r.data?.[0];
+          return Array.isArray(parts) ? parts.map((p) => p?.[0] || "").join("") : null;
+        });
+      }
+      tries.push(async () => {
+        const r = await axios.get("https://api.mymemory.translated.net/get", { params: { q: text, langpair: `${sl}|${tl}` }, timeout: 10000 });
+        const t = r.data?.responseData?.translatedText;
+        return t && !/MYMEMORY WARNING|QUERY LENGTH/i.test(t) ? t : null;
+      });
     }
+    for (const fn of tries) {
+      try {
+        const out = await fn();
+        if (out && out.trim()) { lastErr = ""; return out; }
+      } catch (e) {
+        lastErr = `${e.response?.status || ""} ${e.message}`.trim();
+      }
+    }
+    console.error("i18n mt failed:", lastErr);
+    blockedUntil = Date.now() + 15000; // সবগুলো ব্যর্থ হলে ১৫ সেকেন্ড বিশ্রাম
+    return null;
+  }
+  async function diag() {
+    blockedUntil = 0;
+    const en = await mt("আপনার ব্যালেন্স", "bn", "en");
+    const hi = await mt("আপনার ব্যালেন্স", "bn", "hi");
+    return { en, hi, lastErr, officialKey: !!GT_KEY };
   }
 
   function cached(key, sl, tl, text) {
@@ -180,6 +201,12 @@ export function createI18n({ db, labels }) {
   const setLang = (id, lang) => { langCache.set(String(id), { lang: lang || null, at: Date.now() }); };
 
   /* ---------------- বাটন ---------------- */
+  const flagOf = (lang) => LANGS.find((l) => l[0] === lang)?.[1] || "🌐";
+  async function labelTr(text, lang) {
+    let t = await trPiece(text, lang, true, true);
+    if (langLabel && text === langLabel) t = t.replace(/^🌐/, flagOf(lang)); // ভাষা বাটনে নির্বাচিত দেশের পতাকা
+    return t;
+  }
   async function fixMarkup(m, lang) {
     if (!m || typeof m !== "object") return m;
     const fixBtn = async (b) => {
@@ -188,7 +215,7 @@ export function createI18n({ db, labels }) {
       if (typeof text !== "string") return b;
       let t = text;
       if (text.includes(NT)) t = text.split(NT).join("");
-      else if (lang && !b?.copy_text && !b?.url) t = await trPiece(text, lang, true, true);
+      else if (lang && !b?.copy_text && !b?.url) t = await labelTr(text, lang);
       return isStr ? t : { ...b, text: t };
     };
     const out = { ...m };
@@ -243,7 +270,7 @@ export function createI18n({ db, labels }) {
     if (revMaps.has(lang)) return revMaps.get(lang);
     const map = new Map();
     await Promise.all([...labels].map(async (l) => {
-      const t = await trPiece(l, lang, true, true);
+      const t = await labelTr(l, lang);
       if (t && t !== l) map.set(t.trim(), l);
     }));
     revMaps.set(lang, map);
@@ -266,5 +293,5 @@ export function createI18n({ db, labels }) {
     });
   }
 
-  return { middleware, setLang, langOf };
+  return { middleware, setLang, langOf, diag };
 }
