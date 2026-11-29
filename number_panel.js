@@ -19,8 +19,11 @@
 import axios from "axios";
 import crypto from "crypto";
 import { detectCountry, COUNTRY_DATA } from "./country_flags.js";
+import { NT } from "./i18n.js";
 
-const POLL_INTERVAL = parseInt(process.env.POLL_INTERVAL || "6000");
+const clampCnt = (n) => { n = Number(n); return n >= 1 && n <= 3 ? Math.floor(n) : 2; };
+
+const POLL_INTERVAL = parseInt(process.env.POLL_INTERVAL || "3000");
 const MAX_PENDING = parseInt(process.env.MAX_PENDING || "20");
 const MAX_AGE = 16 * 60 * 1000;
 const GROUP_RAW = process.env.FORWARD_GROUP_ID || "";
@@ -308,7 +311,7 @@ const LBL = {
 const EM = {
   head: { label: "Header", def: "random" }, number: { label: "Number", def: "📞" }, time: { label: "Time", def: "⏰" },
   key: { label: "OTP Key", def: "🔑" }, msg: { label: "Message", def: "🔔" }, arrow: { label: "Arrow", def: "➤" },
-  dot: { label: "Dot", def: "◇" }, sep: { label: "Divider", def: "━━━━━━━━━━━━━━━━━━" },
+  dot: { label: "Dot", def: "◇" }, panel: { label: "Panel 🔥", def: "🔥" }, sep: { label: "Divider", def: "━━━━━━━━━━━━━━━━━━" },
 };
 const COLORS = [["🔴", "🟥"], ["🟢", "🟩"], ["🟣", "🟪"], ["🔵", "🟦"], ["🟡", "🟨"], ["⚫", "⬛"], ["⚪", "⬜"], ["🟤", "🟫"]];
 const SCOPES = { user: "🤖 Bot-এ আসা OTP মেসেজ", group: "👥 Group-এ যাওয়া OTP মেসেজ" };
@@ -318,7 +321,7 @@ const SCOPES = { user: "🤖 Bot-এ আসা OTP মেসেজ", group: "�
 /* ------------------------------------------------------------------ */
 export function createNumberPanel(d) {
   const {
-    bot, db, FieldValue, Timestamp, Markup, ib, kbx, edit, esc, tk, round2, bn2en, METHODS,
+    bot, db, FieldValue, Timestamp, Markup, ib, kbx, edit, esc, tk, tkd, round2, bn2en, METHODS,
     userRef, getUser, needUser, isAdmin, getWdConfig, normAccount, accountPrompt,
     setSession, clearSession, getSession, safe, adminOnly, adminCb, adminLabel, commitOps, dm,
   } = d;
@@ -411,6 +414,8 @@ export function createNumberPanel(d) {
     const v = {
       perOtp: Number(x.perOtp ?? 0.25), minOtp: Number(x.minOtp ?? 100), minWithdraw: Number(x.minWithdraw ?? 50),
       referComm: Number(x.referComm ?? 0.1), enabled: x.enabled !== false, withdrawEnabled: x.withdrawEnabled !== false,
+      v1On: x.v1On !== false, v2On: x.v2On !== false, v3On: x.v3On !== false,
+      cnt1: clampCnt(x.cnt1), cnt2: clampCnt(x.cnt2), cnt3: clampCnt(x.cnt3),
     };
     cfgCache = { at: Date.now(), v };
     return v;
@@ -483,18 +488,21 @@ export function createNumberPanel(d) {
 
   /* ---------------- OTP message builders ---------------- */
   const nowDhaka = () => new Date().toLocaleString("en-GB", { timeZone: "Asia/Dhaka" });
-  function buildOtpMessage(scope, { number, otp, service, full, country, masked }) {
+  function buildOtpMessage(scope, { number, otp, service, full, country, masked, panel, range }) {
     const c = resolveCountry(country, number);
     const [l, r] = headPair(scope);
     const sep = E(scope, "sep");
+    const fl = flagHtml(scope, c.name, c.flag);
     const digits = String(number || "").replace(/\D/g, "");
     const shown = masked && digits.length >= 8 ? `${digits.slice(0, 4)}****${digits.slice(-3)}` : digits;
     return (
-      `${l} <b>NEW OTP RECEIVED</b> ${r}\n${sep}\n\n` +
-      `${flagHtml(scope, c.name, c.flag)} <b>${esc(c.name)}</b> ${E(scope, "arrow")} <b>${esc(service)}</b>\n` +
-      `${E(scope, "number")} <b>Number</b> ${E(scope, "arrow")} <code>${esc(shown)}</code>\n` +
-      `${E(scope, "time")} <b>Time</b> ${E(scope, "dot")} ${nowDhaka()}\n\n` +
-      `${sep}\n${E(scope, "key")} <b>OTP CODE</b> ${E(scope, "key")}\n<code>${esc(otp)}</code>\n${sep}\n\n` +
+      `${l} <b>NEW OTP RECEIVED</b> ${r}\n${sep}\n` +
+      `${E(scope, "panel")}<b>PANEL</b> ${E(scope, "arrow")} <u>${esc(panel || "V1")}</u>\n` +
+      (range ? `${fl} <b>Range</b> ${E(scope, "arrow")}${esc(range)}\n` : "") +
+      `${fl} <b>${esc(c.name)}</b> ${E(scope, "arrow")} <b>${esc(service)}</b>\n` +
+      `${E(scope, "number")} <b>Number</b> ${E(scope, "arrow")}<code>${esc(shown)}</code>\n\n` +
+      `${E(scope, "time")} <b>Time</b> ${E(scope, "dot")} ${nowDhaka()}\n${sep}\n` +
+      `${E(scope, "key")} <b>OTP CODE</b> ${E(scope, "key")}\n<blockquote><code>${esc(otp)}</code></blockquote>\n${sep}\n` +
       `${E(scope, "msg")} <b>MESSAGE</b>\n<blockquote>${esc(String(full || "N/A").slice(0, 400))}</blockquote>`
     );
   }
@@ -587,12 +595,14 @@ export function createNumberPanel(d) {
     const cnt = Number(u.otpCount) || 0;
     const rate = Number(u.customPerOtp) || cfg.perOtp;
     const unlocked = cnt >= cfg.minOtp;
-    const lines = ["⚡ <b>V1</b> — সার্ভিস, দেশ ও রেঞ্জ বেছে নাম্বার"];
-    if (Y_KEY) lines.push("⚡ <b>V2</b> — সার্ভিস, দেশ ও রেঞ্জ বেছে নাম্বার");
-    if (ivOn()) lines.push("📡 <b>V3</b> — দেশ ও রেঞ্জ বেছে ফ্রি নাম্বার");
+    const lines = [];
+    if (cfg.v1On) lines.push("⚡ <b>V1</b> — সার্ভিস, দেশ ও রেঞ্জ বেছে নাম্বার");
+    if (cfg.v2On && Y_KEY) lines.push("⚡ <b>V2</b> — সার্ভিস, দেশ ও রেঞ্জ বেছে নাম্বার");
+    if (cfg.v3On && ivOn()) lines.push("📡 <b>V3</b> — দেশ ও রেঞ্জ বেছে ফ্রি নাম্বার");
+    if (!lines.length) lines.push("🔴 এখন কোনো প্যানেল চালু নেই।");
     return (
       `${head("📱", "NUMBER PANEL", cfg.enabled ? "🟢 ONLINE" : "🔴 OFFLINE")}\n` +
-      `💰 Balance ▸ <b>${tk(u.otpBalance)}</b>\n` +
+      `💰 Balance ▸ <b>${tkd(u.otpBalance)}</b>\n` +
       `💵 Rate ▸ <b>৳${rate}</b> / OTP\n` +
       `🎁 Refer আয় ▸ <b>${tk(u.otpReferEarning)}</b>\n\n` +
       `🔑 OTP ▸ <b>${cnt}</b> / ${cfg.minOtp}\n<code>${bar(Math.min(cnt, cfg.minOtp), cfg.minOtp)}</code>\n` +
@@ -601,12 +611,13 @@ export function createNumberPanel(d) {
       `<i>OTP Balance আর Task Balance আলাদা।</i>`
     );
   }
-  const homeRows = () => {
-    const panels = [bt("p_vone", { callback_data: "np_v1", style: "success" })];
-    if (Y_KEY) panels.push(bt("p_vtwo", { callback_data: "np_v2", style: "primary" }));
+  const homeRows = (cfg) => {
+    const panels = [];
+    if (cfg.v1On) panels.push(bt("p_vone", { callback_data: "np_v1", style: "success" }));
+    if (cfg.v2On && Y_KEY) panels.push(bt("p_vtwo", { callback_data: "np_v2", style: "primary" }));
     const rows = [panels];
     const r2 = [];
-    if (ivOn()) r2.push(bt("p_vthree", { callback_data: "np_v3", style: "danger" }));
+    if (cfg.v3On && ivOn()) r2.push(bt("p_vthree", { callback_data: "np_v3", style: "danger" }));
     r2.push(bt("p_lead", { callback_data: "np_lead", style: "success" }));
     rows.push(r2);
     rows.push([bt("p_hist", { callback_data: "np_hist", style: "primary" }), bt("p_search", { callback_data: "np_search", style: "primary" })]);
@@ -623,14 +634,14 @@ export function createNumberPanel(d) {
     const u = await gate(ctx);
     if (!u) return;
     await clearSession(ctx.from.id);
-    return show(ctx, await homeText(u), homeRows());
+    return show(ctx, await homeText(u), homeRows(await getCfg()));
   }
   bot.action("np_home", safe(async (ctx) => {
     await ctx.answerCbQuery().catch(() => {});
     const u = await gate(ctx);
     if (!u) return;
     await clearSession(ctx.from.id);
-    return show(ctx, await homeText(u), homeRows());
+    return show(ctx, await homeText(u), homeRows(await getCfg()));
   }));
 
   /* ================================================================ */
@@ -761,9 +772,10 @@ export function createNumberPanel(d) {
       await ctx.answerCbQuery().catch(() => {});
       const u = await gate(ctx);
       if (!u) return;
+      if (!(await getCfg())[`${P.key}On`]) return show(ctx, "🔴 এই প্যানেল এখন বন্ধ আছে।", [back]);
       await clearSession(ctx.from.id);
       return show(ctx,
-        `${head("⚡", `${P.name} PANEL`)}\n💰 Balance ▸ <b>${tk(u.otpBalance)}</b>\n🔑 OTP ▸ <b>${Number(u.otpCount) || 0}</b>\n\n` +
+        `${head("⚡", `${P.name} PANEL`)}\n💰 Balance ▸ <b>${tkd(u.otpBalance)}</b>\n🔑 OTP ▸ <b>${Number(u.otpCount) || 0}</b>\n\n` +
         `<blockquote>📞 Get Number — সার্ভিস → দেশ → রেঞ্জ\n🔥 Custom Range — নিজে রেঞ্জ লিখুন\n📈 Live Traffic — এখন যেখানে বেশি hit</blockquote>`,
         [
           [bt("p_get", { callback_data: `${p}_get`, style: "success" }), bt("p_custom", { callback_data: `${p}_custom`, style: "danger" })],
@@ -781,7 +793,7 @@ export function createNumberPanel(d) {
       }
       const sorted = [...live].sort((a, b) => (b.last_at || 0) - (a.last_at || 0) || String(a.sid).localeCompare(String(b.sid)));
       const pg = paginate(sorted, page, PP_SERVICES);
-      const btns = pg.items.map((s) => ib(`📱 ${tr(s.sid, 14)}`, `${p}_gsv:${s.sid}`, "success"));
+      const btns = pg.items.map((s) => ib(`${NT}📱 ${tr(s.sid, 14)}`, `${p}_gsv:${s.sid}`, "success"));
       const rows = [];
       for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
       rows.push(...navRow(pg, `${p}_gsl:${pg.page - 1}`, `${p}_gsl:${pg.page + 1}`));
@@ -795,9 +807,12 @@ export function createNumberPanel(d) {
     }
     bot.action(`${p}_get`, safe(async (ctx) => {
       await ctx.answerCbQuery().catch(() => {});
-      if (!(await gate(ctx))) return;
+      const gu = await gate(ctx);
+      if (!gu) return;
       const cfg = await getCfg();
       if (!cfg.enabled) return show(ctx, "🔴 Number Panel এখন বন্ধ আছে।", [backP]);
+      if (!cfg[`${P.key}On`]) return show(ctx, "🔴 এই প্যানেল এখন বন্ধ আছে।", [backP]);
+      const want = Number(gu.customNumCount) || cfg[`cnt${P.key.slice(1)}`] || 2;
       return showServiceList(ctx, 0);
     }));
     bot.action(RE("gsl:(\\d+)"), safe(async (ctx) => {
@@ -885,7 +900,7 @@ export function createNumberPanel(d) {
       }
       const sorted = [...live].sort((a, b) => (b.last_at || 0) - (a.last_at || 0) || String(a.sid).localeCompare(String(b.sid)));
       const pg = paginate(sorted, page, PP_SERVICES);
-      const btns = pg.items.map((s) => ib(`🔥 ${tr(s.sid, 14)}`, `${p}_tsv:${s.sid}`, "danger"));
+      const btns = pg.items.map((s) => ib(`${NT}🔥 ${tr(s.sid, 14)}`, `${p}_tsv:${s.sid}`, "danger"));
       const rows = [];
       for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
       rows.push(...navRow(pg, `${p}_tsl:${pg.page - 1}`, `${p}_tsl:${pg.page + 1}`));
@@ -1023,7 +1038,7 @@ export function createNumberPanel(d) {
       try {
         const range = String(rangeId).trim().toUpperCase();
         await show(ctx, `${head("⏳", "ALLOCATING")}\n🌐 Range ▸ <code>${esc(range)}</code>\n<blockquote>নাম্বার আনা হচ্ছে, একটু অপেক্ষা করুন…</blockquote>`, [backP]);
-        const picked = await grabNumbers(range, 2);
+        const picked = await grabNumbers(range, want);
         if (!picked.length) {
           return show(ctx, `${head("❌", "ALLOCATE FAILED")}\n🌐 Range ▸ <code>${esc(range)}</code>\n<blockquote>এই রেঞ্জে এখন নাম্বার নেই।</blockquote>`,
             [[ib("🔄 Try Again", `${p}_chg`, "success")], [ib("⬅️ ফিরে যান", isCustom ? `${p}_custom` : `${p}_gcl:${sid}:0`, "primary")], backP]);
@@ -1035,7 +1050,7 @@ export function createNumberPanel(d) {
         if (isCustom) rows.push([ib("🔥 Custom Range", `${p}_custom`, "primary")]);
         else if (sid) rows.push([ib("🌍 Change Country", `${p}_gcl:${sid}:0`, "primary")]);
         rows.push(backP);
-        const partial = picked.length < 2 ? `\n⚠️ <i>মাত্র ${picked.length}টি নাম্বার পাওয়া গেছে (রেঞ্জ সীমিত)</i>` : "";
+        const partial = picked.length < want ? `\n⚠️ <i>মাত্র ${picked.length}টি নাম্বার পাওয়া গেছে (রেঞ্জ সীমিত)</i>` : "";
         const svcLine = !isCustom && sid ? `📱 Service ▸ <b>${esc(sid)}</b>\n` : "";
         return show(ctx,
           `${c.flag} <b>${esc(c.name.toUpperCase())}</b> ┃ ✅ ALLOCATED\n${HR}\n📡 Panel ▸ <b>${P.name}</b>\n${svcLine}🌐 Range ▸ <code>${esc(range)}</code>\n⏳ Status ▸ <b>OTP-র অপেক্ষায়…</b>${partial}\n\n<blockquote>👇 নাম্বারে ট্যাপ করলেই কপি হবে</blockquote>`,
@@ -1083,7 +1098,7 @@ export function createNumberPanel(d) {
           try {
             const otp = extractOtp(o.message) || String(o.otp || "");
             if (!otp) { await claimsCol.doc(oid).delete().catch(() => {}); seenOtps.delete(oid); continue; }
-            await credit({ number: o.number, otp, full: o.message, info });
+            await credit({ number: o.number, otp, full: o.message, info, panel: P.name });
             done(o.number);
           } catch (e) {
             console.error("credit failed:", e.message);
@@ -1297,7 +1312,7 @@ export function createNumberPanel(d) {
       try { await claims2Col.doc(fp).create({ number, userId: lease.userId, t }); }
       catch (e) { if (e.code === 6) return; throw e; }
       try {
-        await credit({ number, otp, full: text, service: ivService(m), info: { userId: lease.userId, country: lease.country, range: lease.range || range } });
+        await credit({ panel: "V3", number, otp, full: text, service: ivService(m), info: { userId: lease.userId, country: lease.country, range: lease.range || range } });
         done2(number);
       } catch (e) {
         console.error("ivas credit failed:", e.message);
@@ -1418,7 +1433,7 @@ export function createNumberPanel(d) {
     const hits = [...hitMap2().values()].reduce((a, b) => a + b, 0);
     return (
       `${head("📡", "V3 PANEL")}\n` +
-      `💰 Balance ▸ <b>${tk(u.otpBalance)}</b>\n🔑 OTP ▸ <b>${Number(u.otpCount) || 0}</b>\n\n` +
+      `💰 Balance ▸ <b>${tkd(u.otpBalance)}</b>\n🔑 OTP ▸ <b>${Number(u.otpCount) || 0}</b>\n\n` +
       `📦 পুল ▸ <b>${ivNumbers.length}</b> নাম্বার  •  🟢 ফ্রি <b>${free}</b>\n🔥 শেষ ৩০ মিনিটে hit ▸ <b>${hits}</b>\n\n` +
       `<blockquote>📞 Get Number — দেশ → রেঞ্জ বেছে ফ্রি নাম্বার\n📈 Live Traffic — এখন যেসব রেঞ্জে OTP আসছে\n⏱ নাম্বার ${Math.round(LEASE_MS / 60000)} মিনিট আপনার নামে থাকে</blockquote>` +
       (ivNumbers.length ? "" : "\n\n⏳ <i>নাম্বার লিস্ট লোড হচ্ছে… ১ মিনিট পর আবার দেখুন।</i>")
@@ -1428,6 +1443,7 @@ export function createNumberPanel(d) {
     await ctx.answerCbQuery().catch(() => {});
     const u = await gate(ctx);
     if (!u) return;
+    if (!(await getCfg()).v3On) return show(ctx, "🔴 এই প্যানেল এখন বন্ধ আছে।", [back]);
     await clearSession(ctx.from.id);
     return show(ctx, await v3Text(u), [
       [bt("p_get", { callback_data: "np3_cl:0", style: "success" }), bt("p_traffic", { callback_data: "np3_tp:0", style: "danger" })],
@@ -1483,7 +1499,7 @@ export function createNumberPanel(d) {
     rows.push([ib("⬅️ Countries", "np3_cl:0", "primary"), back[0]]);
     const text =
       `${head("📞", "RANGES", "🟢 LIVE")}\n${list[0].flag} <b>${list[0].code}</b> · ${esc(country)}\n📦 রেঞ্জ ▸ <b>${pg.total}</b>\n` +
-      `<blockquote>🔥 = live hit  •  শেষের সংখ্যা = ফ্রি নাম্বার\n👇 রেঞ্জে চাপলেই ২টি নাম্বার পাবেন</blockquote>`;
+      `<blockquote>🔥 = live hit  •  শেষের সংখ্যা = ফ্রি নাম্বার\n👇 রেঞ্জে চাপলেই নাম্বার পাবেন</blockquote>`;
     return { text, rows };
   }
   bot.action(/^np3_rl:([a-z0-9]+):(\d+)$/, safe(async (ctx) => {
@@ -1525,10 +1541,12 @@ export function createNumberPanel(d) {
 
   async function allocate3(ctx, rangeName) {
     const uid = String(ctx.from.id);
-    if (!(await gate(ctx))) return;
+    const gu = await gate(ctx);
+    if (!gu) return;
     const cfg = await getCfg();
     if (!cfg.enabled) return show(ctx, "🔴 Number Panel এখন বন্ধ আছে।", [back]);
-    if (!ivOn()) return show(ctx, "🔴 V3 এখনো চালু হয়নি।", [back]);
+    if (!ivOn() || !cfg.v3On) return show(ctx, "🔴 এই প্যানেল এখন বন্ধ আছে।", [back]);
+    const want = Number(gu.customNumCount) || cfg.cnt3 || 2;
     if (!rangeName) return show(ctx, "❌ রেঞ্জ পাওয়া যায়নি, আবার চেষ্টা করুন।", [backV3]);
     if (allocating.has(uid)) { if (ctx.callbackQuery) ctx.answerCbQuery("⏳ অপেক্ষা করুন...").catch(() => {}); return; }
     if (userPendingAll(uid).length >= MAX_PENDING) return show(ctx, "⚠️ অনেকগুলো নাম্বার pending আছে। কিছু OTP আসা বা মেয়াদ শেষ হওয়া পর্যন্ত অপেক্ষা করুন।", [backV3]);
@@ -1538,7 +1556,7 @@ export function createNumberPanel(d) {
       const free = ivNumbers
         .filter((n) => n.range === rangeName && isFree(n))
         .sort((a, b) => ((lastLeased.get(a.number) || 0) - (lastLeased.get(b.number) || 0)) || (Math.random() - 0.5));
-      const picked = free.slice(0, 2);
+      const picked = free.slice(0, want);
       if (!picked.length) {
         return show(ctx, `${head("❌", "কোনো ফ্রি নাম্বার নেই")}\n🌐 Range ▸ <code>${esc(rangeName)}</code>\n<blockquote>এই রেঞ্জের সব নাম্বার এখন অন্যদের কাছে। একটু পরে চেষ্টা করুন বা অন্য রেঞ্জ নিন।</blockquote>`,
           [[ib("🔄 Try Again", "np3_chg", "success")], [ib("⬅️ ফিরে যান", "np3_cl:0", "primary")], backV3]);
@@ -1550,7 +1568,7 @@ export function createNumberPanel(d) {
       rows.push([ib("🔄 Change Number", "np3_chg", "danger")]);
       rows.push([ib("🌍 Change Country", "np3_cl:0", "primary")]);
       rows.push(backV3);
-      const partial = picked.length < 2 ? `\n⚠️ <i>মাত্র ${picked.length}টি ফ্রি নাম্বার ছিল</i>` : "";
+      const partial = picked.length < want ? `\n⚠️ <i>মাত্র ${picked.length}টি ফ্রি নাম্বার ছিল</i>` : "";
       return show(ctx,
         `${c.flag} <b>${esc(c.country.toUpperCase())}</b> ┃ ✅ ALLOCATED\n${HR}\n📡 Panel ▸ <b>V3</b>\n🌐 Range ▸ <code>${esc(rangeName)}</code>\n⏳ Status ▸ <b>OTP-র অপেক্ষায়…</b>\n⏱ মেয়াদ ▸ <b>${Math.round(LEASE_MS / 60000)} মিনিট</b>${partial}\n\n<blockquote>👇 নাম্বারে ট্যাপ করলেই কপি হবে</blockquote>`,
         rows);
@@ -1637,7 +1655,7 @@ export function createNumberPanel(d) {
     if (!on.length) return show(ctx, "🔴 এখন কোনো payment method চালু নেই।", [back]);
     const rows = on.map((m) => {
       const n = u.wallets?.[m]?.number;
-      return [ib(n ? `${METHODS[m]} — ${n}` : `${METHODS[m]} — নম্বর সেট করুন`, `np_wdp:${m}`, "primary")];
+      return [ib(n ? `${NT}${METHODS[m]} — ${n}` : `${METHODS[m]} — নম্বর সেট করুন`, `np_wdp:${m}`, "primary")];
     });
     rows.push([ib("Cancel", "np_wd_no", "danger")]);
     return show(ctx, `${head("💸", "OTP WITHDRAW")}\n💰 OTP Balance: <b>${tk(bal)}</b>\n📉 Min: ${tk(cfg.minWithdraw)}\n\nকোন method-এ তুলবেন?`, rows);
@@ -1723,12 +1741,15 @@ export function createNumberPanel(d) {
     const c = await getCfg(true);
     const text =
       `${head("⚙️", "NUMBER PANEL SETTINGS")}\n💵 Per OTP: <b>৳${c.perOtp}</b>\n🔢 Min OTP (Withdraw): <b>${c.minOtp}</b>\n⬇️ Min Withdraw: <b>${tk(c.minWithdraw)}</b>\n` +
-      `🎁 Refer: <b>৳${c.referComm}</b>\n🟢 Number Panel: <b>${c.enabled ? "ON" : "OFF"}</b>\n💸 OTP Withdraw: <b>${c.withdrawEnabled ? "ON" : "OFF"}</b>`;
+      `🎁 Refer: <b>৳${c.referComm}</b>\n🟢 Number Panel: <b>${c.enabled ? "ON" : "OFF"}</b>\n💸 OTP Withdraw: <b>${c.withdrawEnabled ? "ON" : "OFF"}</b>\n\n⚡ V1: <b>${c.v1On ? "ON" : "OFF"}</b> • ⚡ V2: <b>${c.v2On ? "ON" : "OFF"}</b> • 📡 V3: <b>${c.v3On ? "ON" : "OFF"}</b>\n🔢 একসাথে নাম্বার: V1 <b>${c.cnt1}</b> • V2 <b>${c.cnt2}</b> • V3 <b>${c.cnt3}</b>`;
     return show(ctx, text, [
       [ib(`💵 Per OTP (${c.perOtp})`, "npa_e_perOtp", "primary"), ib(`🔢 Min OTP (${c.minOtp})`, "npa_e_minOtp", "primary")],
       [ib(`⬇️ Min Withdraw (${c.minWithdraw})`, "npa_e_minWithdraw", "primary"), ib(`🎁 Refer (${c.referComm})`, "npa_e_referComm", "primary")],
       [ib(`Panel: ${c.enabled ? "ON ✅" : "OFF ❌"}`, "npa_t_enabled", c.enabled ? "success" : "danger")],
       [ib(`Withdraw: ${c.withdrawEnabled ? "ON ✅" : "OFF ❌"}`, "npa_t_withdrawEnabled", c.withdrawEnabled ? "success" : "danger")],
+      [ib(`⚡ V1: ${c.v1On ? "ON ✅" : "OFF ❌"}`, "npa_t_v1On", c.v1On ? "success" : "danger"), ib(`🔢 নাম্বার: ${c.cnt1}`, "npa_n_1", "primary")],
+      [ib(`⚡ V2: ${c.v2On ? "ON ✅" : "OFF ❌"}`, "npa_t_v2On", c.v2On ? "success" : "danger"), ib(`🔢 নাম্বার: ${c.cnt2}`, "npa_n_2", "primary")],
+      [ib(`📡 V3: ${c.v3On ? "ON ✅" : "OFF ❌"}`, "npa_t_v3On", c.v3On ? "success" : "danger"), ib(`🔢 নাম্বার: ${c.cnt3}`, "npa_n_3", "primary")],
       aBack,
     ]);
   }
@@ -1736,7 +1757,13 @@ export function createNumberPanel(d) {
   A("npa_set", cfgScreen);
   A(/^npa_e_(perOtp|minOtp|minWithdraw|referComm)$/, (ctx) =>
     ask(ctx, { action: "npa_cfg", field: ctx.match[1] }, `${head("✏️", CFG_LABEL[ctx.match[1]])}\nনতুন মান (শুধু সংখ্যা)\nবাতিল: /menu`, [aBack]));
-  A(/^npa_t_(enabled|withdrawEnabled)$/, async (ctx) => {
+  A(/^npa_n_([123])$/, async (ctx) => {
+    const c = await getCfg(true);
+    const k = `cnt${ctx.match[1]}`;
+    await saveCfg({ [k]: (c[k] % 3) + 1 });
+    return cfgScreen(ctx);
+  });
+  A(/^npa_t_(enabled|withdrawEnabled|v1On|v2On|v3On)$/, async (ctx) => {
     const c = await getCfg(true);
     await saveCfg({ [ctx.match[1]]: !c[ctx.match[1]] });
     return cfgScreen(ctx);
@@ -1817,10 +1844,10 @@ export function createNumberPanel(d) {
     const text =
       `${head("👤", esc(nm(u)))}\n🆔 <code>${esc(id)}</code>\n\n📱 OTP Balance: <b>${tk(u.otpBalance)}</b>\n🔑 OTPs: <b>${Number(u.otpCount) || 0}</b>\n` +
       `💵 Rate: <b>${u.customPerOtp ?? "Global"}</b> (global ${c.perOtp})\n🎁 Refer: <b>${u.customReferComm ?? "Global"}</b> (global ${c.referComm})\n` +
-      `🎁 Refer আয়: <b>${tk(u.otpReferEarning)}</b>\n📛 Panel: <b>${u.otpBanned ? "🚫 BANNED" : "✅ ACTIVE"}</b>\n💰 Task Balance: ${tk(u.balance)}`;
+      `🎁 Refer আয়: <b>${tk(u.otpReferEarning)}</b>\n🔢 একসাথে নাম্বার: <b>${u.customNumCount ?? "Global"}</b>\n📛 Panel: <b>${u.otpBanned ? "🚫 BANNED" : "✅ ACTIVE"}</b>\n💰 Task Balance: ${tk(u.balance)}`;
     return show(ctx, text, [
       [ib("➕ OTP Balance", `npa_uadd_${id}`, "success"), ib("➖ OTP Balance", `npa_urem_${id}`, "danger")],
-      [ib("⚙️ Custom Rate", `npa_ucs_${id}`, "primary")],
+      [ib("⚙️ Custom Rate", `npa_ucs_${id}`, "primary"), ib("🔢 নাম্বার সংখ্যা", `npa_unc_${id}`, "primary")],
       [ib(u.otpBanned ? "✅ Unban" : "🚫 Ban", `npa_ubn_${id}`, u.otpBanned ? "success" : "danger")],
       [ib("⬅️ Users", "npa_ul_0", "primary"), aBack[0]],
     ]);
@@ -1831,6 +1858,13 @@ export function createNumberPanel(d) {
   A(/^npa_uadd_(\d+)$/, (ctx) => ask(ctx, { action: "npa_ubal", op: "add", uid: ctx.match[1] }, "➕ কত ৳ যোগ করবেন? (সংখ্যা)\nবাতিল: /menu"));
   A(/^npa_urem_(\d+)$/, (ctx) => ask(ctx, { action: "npa_ubal", op: "rem", uid: ctx.match[1] }, "➖ কত ৳ কাটবেন? (সংখ্যা)\nবাতিল: /menu"));
   A(/^npa_ucs_(\d+)$/, (ctx) => ask(ctx, { action: "npa_ucust", uid: ctx.match[1], step: 1 }, `${head("⚙️", "CUSTOM RATE")}\n1️⃣ প্রতি OTP-তে কত ৳?\n<i>Global ফেরত দিতে <code>-</code> লিখুন</i>`));
+  A(/^npa_unc_(\d+)$/, async (ctx) => {
+    const u = await getUser(ctx.match[1]);
+    if (!u) return show(ctx, "❌ User পাওয়া যায়নি।", [aBack]);
+    const cur = Number(u.customNumCount) || 0;
+    await userRef(ctx.match[1]).update({ customNumCount: cur >= 3 ? FieldValue.delete() : cur + 1 });
+    return userView(ctx, ctx.match[1]);
+  });
   A(/^npa_ubn_(\d+)$/, async (ctx) => {
     const u = await getUser(ctx.match[1]);
     if (!u) return show(ctx, "❌ User পাওয়া যায়নি।", [aBack]);
@@ -1897,7 +1931,7 @@ export function createNumberPanel(d) {
   A(/^npa_emr_(user|group)$/, async (ctx) => { ui.emoji[ctx.match[1]] = {}; await saveUi(); return emojiView(ctx, ctx.match[1]); });
   A(/^npa_emp_(user|group)$/, async (ctx) => {
     const scope = ctx.match[1];
-    const html = buildOtpMessage(scope, { number: "237624324691", otp: "123456", service: "Facebook", full: "123456 is your Facebook code", country: "Cameroon", masked: scope === "group" });
+    const html = buildOtpMessage(scope, { number: "237624324691", otp: "123456", service: "Facebook", full: "123456 is your Facebook code", country: "Cameroon", masked: scope === "group", panel: "V2", range: "237624XXX" });
     try { await sendRich(ctx.chat.id, html, buildOtpKeyboard(scope, "123456")); }
     catch (e) { await ctx.reply(`⚠️ Preview পাঠানো যায়নি: ${e.description || e.message}`); }
   });
@@ -2082,9 +2116,17 @@ export function createNumberPanel(d) {
   /* ================================================================ */
   /*  OTP CREDIT                                                       */
   /* ================================================================ */
-  async function credit({ number, otp, full, info, service: svcOverride }) {
+  async function credit({ number, otp, full, info, service: svcOverride, panel }) {
     const service = svcOverride || detectService(full);
     const country = info?.country || "";
+    const range = info?.range || "";
+    let groupSent = false;
+    const postGroup = () => {
+      if (!GROUP_ID || groupSent) return;
+      groupSent = true;
+      sendRich(GROUP_ID, buildOtpMessage("group", { number, otp, service, full, country, masked: true, panel, range }), buildOtpKeyboard("group", otp))
+        .catch((e) => console.error("group send:", e.description || e.message));
+    };
 
     if (info?.userId) {
       const cfg = await getCfg();
@@ -2105,23 +2147,19 @@ export function createNumberPanel(d) {
         }
         await b.commit(); // এরপর আর throw হবে না (claim ফেরত গেলে double-credit হত)
         bumpRange(info.range);
+        postGroup(); // গ্রুপে সাথে সাথে (দেরি ছাড়া)
 
         try {
           const cnt = (Number(snap.get("otpCount")) || 0) + 1;
           const left = Math.max(0, cfg.minOtp - cnt);
-          const html = buildOtpMessage("user", { number, otp, service, full, country, masked: false });
+          const html = buildOtpMessage("user", { number, otp, service, full, country, masked: false, panel, range });
           const extra = `\n\n${HR}\n💰 <b>+${tk(rate)}</b> (OTP Balance)\n🔑 মোট OTP: <b>${cnt}</b> / ${cfg.minOtp}${left ? ` • আর ${left}টি বাকি` : " • 🟢 Withdraw আনলক"}`;
           await sendRich(Number(info.userId), html + extra, buildOtpKeyboard("user", otp));
         } catch (e) { console.error("OTP DM failed:", e.description || e.message); }
       }
     }
 
-    if (GROUP_ID) {
-      (async () => {
-        await wait(2000 + Math.random() * 2000);
-        await sendRich(GROUP_ID, buildOtpMessage("group", { number, otp, service, full, country, masked: true }), buildOtpKeyboard("group", otp));
-      })().catch((e) => console.error("group send:", e.description || e.message));
-    }
+    postGroup();
   }
 
   /* ================================================================ */
