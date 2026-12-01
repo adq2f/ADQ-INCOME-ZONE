@@ -96,7 +96,12 @@ admin.initializeApp({
 const db = admin.firestore();
 const { FieldValue, Timestamp } = admin.firestore;
 
-const bot = new Telegraf(BOT_TOKEN, { handlerTimeout: Infinity });
+const bot = new Telegraf(BOT_TOKEN, {
+  handlerTimeout: Infinity,
+  telegram: {
+    agent: { timeout: 300000 },  // ৫ মিনিট
+  },
+});
 
 /* ------------------------------------------------------------------ */
 /*  CONSTANTS                                                          */
@@ -1574,7 +1579,11 @@ bot.action(
         .map((d) => d.data())
         .sort((a, b) => (toDate(a.submittedAt)?.getTime() || 0) - (toDate(b.submittedAt)?.getTime() || 0));
 
-      const CHUNK_SIZE = 50000;
+      // 🎯 ৪ MB অটো চাংক
+      const TARGET_PART_BYTES = 4 * 1024 * 1024;
+      const MIN_ROWS_PER_PART = 300;
+      const MAX_ROWS_PER_PART = 80000;
+
       const n = fields.length;
       const newSheet = () => {
         const wb = new ExcelJS.Workbook();
@@ -1588,31 +1597,37 @@ bot.action(
         return { wb, ws };
       };
 
+      const estimateRowBytes = (values) => {
+        let t = 0;
+        for (const v of values) t += 12 + String(v ?? "").length * 1.5;
+        return t;
+      };
+
       let { wb, ws } = newSheet();
       let chunkIndex = 1;
       let rowsInChunk = 0;
+      let bytesInChunk = 0;
+      let totalRowsSent = 0;
 
-      await ctx.reply("⏳ Excel তৈরি হচ্ছে, সরাসরি পাঠানো হবে...");
+      await ctx.reply("⏳ ফাইল তৈরি হচ্ছে (৪ MB অটো-চাংক)...");
 
-      for (let i = 0; i < subs.length; i++) {
-        const sub = subs[i];
-        ws.addRow([i + 1, ...subValues(sub, fields), sub.username || "", String(sub.userId || ""), fmtDate(sub.submittedAt)]);
-        rowsInChunk++;
+      const flushChunk = async (isLast) => {
+        if (rowsInChunk === 0) return;
+        const buf = Buffer.from(await wb.xlsx.writeBuffer());
+        const actualMB = (buf.length / (1024 * 1024)).toFixed(2);
+        const fileName = `${slugOf(task.title)}_ALL_PENDING_Part${chunkIndex}_${stampForFile()}.xlsx`;
+        const caption =
+          `📥 <b>All Pending — Part ${chunkIndex}</b>\n\n📋 Task: ${esc(task.title)}\n📊 Rows: ${rowsInChunk}\n📦 Size: ${actualMB} MB\n\n<i>এই task-এর pending submission।</i>`;
 
-        if (rowsInChunk === CHUNK_SIZE || i === subs.length - 1) {
-          const buf = Buffer.from(await wb.xlsx.writeBuffer());
-          const fileName = `${slugOf(task.title)}_ALL_PENDING_Part${chunkIndex}_${stampForFile()}.xlsx`;
-          const caption =
-            `📥 <b>All Pending Files — Part ${chunkIndex}</b>\n\n📋 Task: ${esc(task.title)}\n📊 Rows in this part: <b>${rowsInChunk}</b>\n📦 Part: ${chunkIndex}\n\n<i>এই ফাইলে এই task-এর সব pending submission আছে।</i>`;
-
+        let sent = false;
+        for (let attempt = 1; attempt <= 3 && !sent; attempt++) {
           try {
             if (STORAGE_CHAT_ID) {
-              // ✅ Storage Chat-এ আপলোড → copyMessage দিয়ে admin-এর ইনবক্সে
               const stored = await bot.telegram.sendDocument(
                 STORAGE_CHAT_ID,
                 { source: buf, filename: fileName },
                 {
-                  caption: `📦 <b>All Files Archive</b>\n👤 Admin: ${esc(ctx.from.username || ctx.from.id)}\n${caption}`,
+                  caption: `📦 <b>All Files Archive</b> (${actualMB} MB, ${rowsInChunk} rows)\n👤 Admin: ${esc(ctx.from.username || ctx.from.id)}`,
                   parse_mode: "HTML",
                 }
               );
@@ -1621,41 +1636,61 @@ bot.action(
                 parse_mode: "HTML",
               });
             } else {
-              // ✅ STORAGE_CHAT_ID না থাকলে — সরাসরি sendDocument
               await bot.telegram.sendDocument(
                 adminChatId,
                 { source: buf, filename: fileName },
                 { caption, parse_mode: "HTML" }
               );
             }
+            sent = true;
+            totalRowsSent += rowsInChunk;
           } catch (e) {
-            console.error(`af_dl send failed (part ${chunkIndex}):`, e.message);
-            const retry = e.response?.parameters?.retry_after;
-            if (retry) {
-              await sleep((retry + 1) * 1000);
-              try {
-                await bot.telegram.sendDocument(
-                  adminChatId,
-                  { source: buf, filename: fileName },
-                  { caption, parse_mode: "HTML" }
-                );
-              } catch (e2) {
-                console.error(`af_dl retry failed:`, e2.message);
-                await ctx.reply(`⚠️ Part ${chunkIndex} পাঠাতে সমস্যা হয়েছে — Render logs দেখুন।`);
-              }
-            } else {
-              await ctx.reply(`⚠️ Part ${chunkIndex} পাঠাতে সমস্যা হয়েছে — Render logs দেখুন।`);
+            const msg = e.message || "";
+            const isSocket = /socket hang up|ECONNRESET|ETIMEDOUT|EPIPE|EFATAL/i.test(msg);
+            console.error(`af_dl attempt ${attempt}/3 failed (Part ${chunkIndex}, ${actualMB}MB):`, msg);
+            if (attempt === 3 || !isSocket) {
+              await ctx.reply(`⚠️ Part ${chunkIndex} পাঠাতে সমস্যা (${actualMB} MB, ${rowsInChunk} rows)।\n\nআবার চেষ্টা করুন।`);
+              break;
             }
-          }
-
-          chunkIndex++;
-          rowsInChunk = 0;
-          if (i < subs.length - 1) {
-            ({ wb, ws } = newSheet());
-            await sleep(1500);
+            await sleep(3000 * attempt);
           }
         }
+
+        chunkIndex++;
+        rowsInChunk = 0;
+        bytesInChunk = 0;
+        if (!isLast) {
+          ({ wb, ws } = newSheet());
+          await sleep(1500);
+        }
+      };
+
+      for (let i = 0; i < subs.length; i++) {
+        const sub = subs[i];
+        const rowValues = [
+          i + 1,
+          ...subValues(sub, fields),
+          sub.username || "",
+          String(sub.userId || ""),
+          fmtDate(sub.submittedAt),
+        ];
+        ws.addRow(rowValues);
+        rowsInChunk++;
+        bytesInChunk += estimateRowBytes(rowValues);
+
+        const hitSize = bytesInChunk >= TARGET_PART_BYTES && rowsInChunk >= MIN_ROWS_PER_PART;
+        const hitMax = rowsInChunk >= MAX_ROWS_PER_PART;
+        const isLast = i === subs.length - 1;
+
+        if (hitSize || hitMax || isLast) {
+          await flushChunk(isLast);
+        }
       }
+
+      await ctx.reply(
+        `✅ <b>All Files সম্পন্ন!</b>\n\n📦 মোট ${chunkIndex - 1}টি part\n📊 মোট ${totalRowsSent} rows\n\n<i>সব ফাইল উপরে আপনার ইনবক্সে পাঠানো হয়েছে + Storage Group-এ আর্কাইভ আছে।</i>`,
+        { parse_mode: "HTML", reply_markup: (await adminMenuFor(ctx.from.id)).reply_markup }
+      );
     } catch (e) {
       console.error("af_dl failed:", e);
       return ctx.reply(`⚠️ ফাইল বানানো/পাঠানো যায়নি: ${e.message}`);
