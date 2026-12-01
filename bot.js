@@ -96,12 +96,7 @@ admin.initializeApp({
 const db = admin.firestore();
 const { FieldValue, Timestamp } = admin.firestore;
 
-const bot = new Telegraf(BOT_TOKEN, {
-  handlerTimeout: Infinity,
-  telegram: {
-    agent: { timeout: 300000 },  // ৫ মিনিট
-  },
-});
+const bot = new Telegraf(BOT_TOKEN, { handlerTimeout: Infinity });
 
 /* ------------------------------------------------------------------ */
 /*  CONSTANTS                                                          */
