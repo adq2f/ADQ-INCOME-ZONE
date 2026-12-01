@@ -536,9 +536,20 @@ export function createNumberPanel(d) {
   async function show(ctx, text, rows, opts = {}) {
     rows = cleanRows(rows);
     if (!rows.length) rows = [back];
-    const render = (rs) => {
+    const render = async (rs) => {
       const kb = Markup.inlineKeyboard(rs);
-      return ctx.callbackQuery ? edit(ctx, text, kb) : ctx.reply(text, kbx(kb));
+      if (ctx.callbackQuery) return edit(ctx, text, kb);
+      if (opts.editMid) {
+        // টেক্সট থেকে শুরু হওয়া কাজে আগের মেসেজটাই এডিট (নতুন মেসেজ নয়)
+        try {
+          return await ctx.telegram.editMessageText(ctx.chat.id, opts.editMid, undefined, text, {
+            parse_mode: "HTML", reply_markup: kb.reply_markup, link_preview_options: { is_disabled: true },
+          });
+        } catch (e) {
+          if (/not modified/i.test(String(e.description || e.message || ""))) return;
+        }
+      }
+      return ctx.reply(text, kbx(kb));
     };
     let msg;
     try { msg = await render(rows); }
@@ -622,6 +633,7 @@ export function createNumberPanel(d) {
     rows.push(r2);
     rows.push([bt("p_hist", { callback_data: "np_hist", style: "primary" }), bt("p_search", { callback_data: "np_search", style: "primary" })]);
     rows.push([bt("p_wd", { callback_data: "np_wd", style: "success" })]);
+    rows.push([ib("🔄 Balance Transfer", "sh_tr", "primary")]);
     return rows;
   };
   async function gate(ctx) {
@@ -1038,10 +1050,12 @@ export function createNumberPanel(d) {
       allocating.add(uid);
       try {
         const range = String(rangeId).trim().toUpperCase();
-        await show(ctx, `${head("⏳", "ALLOCATING")}\n🌐 Range ▸ <code>${esc(range)}</code>\n<blockquote>নাম্বার আনা হচ্ছে, একটু অপেক্ষা করুন…</blockquote>`, [backP]);
+        const allocMsg = await show(ctx, `${head("⏳", "ALLOCATING")}\n🌐 Range ▸ <code>${esc(range)}</code>\n<blockquote>নাম্বার আনা হচ্ছে, একটু অপেক্ষা করুন…</blockquote>`, [backP]);
+        const editMid = !ctx.callbackQuery ? allocMsg?.message_id : undefined;
+        const out = (t, r) => show(ctx, t, r, editMid ? { editMid } : {});
         const picked = await grabNumbers(range, want);
         if (!picked.length) {
-          return show(ctx, `${head("❌", "ALLOCATE FAILED")}\n🌐 Range ▸ <code>${esc(range)}</code>\n<blockquote>এই রেঞ্জে এখন নাম্বার নেই।</blockquote>`,
+          return out(`${head("❌", "ALLOCATE FAILED")}\n🌐 Range ▸ <code>${esc(range)}</code>\n<blockquote>এই রেঞ্জে এখন নাম্বার নেই।</blockquote>`,
             [[ib("🔄 Try Again", `${p}_chg`, "success")], [ib("⬅️ ফিরে যান", isCustom ? `${p}_custom` : `${p}_gcl:${sid}:0`, "primary")], backP]);
         }
         for (const x of picked) track(x.number, uid, x.country || countryName, x.operator || operatorName, range);
@@ -1053,7 +1067,7 @@ export function createNumberPanel(d) {
         rows.push(backP);
         const partial = picked.length < want ? `\n⚠️ <i>মাত্র ${picked.length}টি নাম্বার পাওয়া গেছে (রেঞ্জ সীমিত)</i>` : "";
         const svcLine = !isCustom && sid ? `📱 Service ▸ <b>${esc(sid)}</b>\n` : "";
-        return show(ctx,
+        return out(
           `${c.flag} <b>${esc(c.name.toUpperCase())}</b> ┃ ✅ ALLOCATED\n${HR}\n📡 Panel ▸ <b>${P.name}</b>\n${svcLine}🌐 Range ▸ <code>${esc(range)}</code>\n⏳ Status ▸ <b>OTP-র অপেক্ষায়…</b>${partial}\n\n<blockquote>👇 নাম্বারে ট্যাপ করলেই কপি হবে</blockquote>`,
           rows);
       } finally {
@@ -1638,8 +1652,8 @@ export function createNumberPanel(d) {
   /* ================================================================ */
   /*  OTP WITHDRAW                                                     */
   /* ================================================================ */
-  const wdAmtText = (method, account, cfg, bal) =>
-    `${head("💸", "WITHDRAW AMOUNT")}\n💳 <b>${METHODS[method]}</b> — <code>${esc(account)}</code>\n📱 OTP Balance: <b>${tk(bal)}</b>\n📉 Min: ${tk(cfg.minWithdraw)}\n\nকত টাকা তুলবেন? (শুধু সংখ্যা):`;
+  const wdAmtText = (method, account, cfg, bal, lim = { min: 0, max: Infinity }) =>
+    `${head("💸", "WITHDRAW AMOUNT")}\n💳 <b>${METHODS[method]}</b> — <code>${esc(account)}</code>\n📱 OTP Balance: <b>${tk(bal)}</b>\n📉 Min: ${tk(Math.max(cfg.minWithdraw, lim.min))}${Number.isFinite(lim.max) ? `  📈 Max: ${tk(lim.max)}` : ""}\n\nকত টাকা তুলবেন? (শুধু সংখ্যা):`;
   const wdAmtKb = (method) => [[ib("✏️ নম্বর বদলান", `np_wdc:${method}`), ib("Cancel", "np_wd_no", "danger")]];
 
   bot.action("np_wd", safe(async (ctx) => {
@@ -1671,9 +1685,11 @@ export function createNumberPanel(d) {
     if (!cfg.withdrawEnabled || !wcfg.withdrawEnabled) return ctx.answerCbQuery("🔴 withdraw বন্ধ।", { show_alert: true });
     if (wcfg.methods[method] === false) return ctx.answerCbQuery("🔴 এই method বন্ধ।", { show_alert: true });
     if ((Number(u.otpCount) || 0) < cfg.minOtp) return ctx.answerCbQuery(`🔒 আগে ${cfg.minOtp}টি OTP লাগবে`, { show_alert: true });
+    const needMin = Math.max(cfg.minWithdraw, wcfg.limits[method].min);
+    if ((Number(u.otpBalance) || 0) < needMin) return ctx.answerCbQuery(`🔴 ${METHODS[method]}-এ Minimum ${tk(needMin)} লাগবে।`, { show_alert: true });
     await ctx.answerCbQuery().catch(() => {});
     const account = u.wallets?.[method]?.number;
-    if (account) return ask(ctx, { action: "np_wd_amt", method, account }, wdAmtText(method, account, cfg, Number(u.otpBalance) || 0), wdAmtKb(method));
+    if (account) return ask(ctx, { action: "np_wd_amt", method, account }, wdAmtText(method, account, cfg, Number(u.otpBalance) || 0, wcfg.limits[method]), wdAmtKb(method));
     return ask(ctx, { action: "np_wd_acc", method }, `${head("💳", METHODS[method].toUpperCase())}\n${accountPrompt(method)}`, [[ib("Cancel", "np_wd_no", "danger")]]);
   }));
   bot.action(/^np_wdc:(.+)$/, safe(async (ctx) => {
@@ -2086,9 +2102,10 @@ export function createNumberPanel(d) {
         const u = await needUser(ctx);
         if (!u) return;
         const cfg = await getCfg(true);
+        const wcfgA = await getWdConfig();
         await userRef(id).update({ [`wallets.${method}.number`]: acc });
         await setSession(id, { action: "np_wd_amt", method, account: acc });
-        return show(ctx, `✅ ${METHODS[method]} নম্বর সেভ হয়েছে।\n\n` + wdAmtText(method, acc, cfg, Number(u.otpBalance) || 0), wdAmtKb(method));
+        return show(ctx, `✅ ${METHODS[method]} নম্বর সেভ হয়েছে।\n\n` + wdAmtText(method, acc, cfg, Number(u.otpBalance) || 0, wcfgA.limits[method]), wdAmtKb(method));
       }
       case "np_wd_amt": {
         const u = await gate(ctx);
@@ -2098,7 +2115,10 @@ export function createNumberPanel(d) {
         const bal = Number(u.otpBalance) || 0;
         if (!Number.isFinite(amount) || amount <= 0) return ctx.reply("⚠️ শুধু সংখ্যা লিখুন। যেমন: 100");
         if ((Number(u.otpCount) || 0) < cfg.minOtp) return ctx.reply(lockMsg(cfg, Number(u.otpCount) || 0), { parse_mode: "HTML" });
-        if (amount < cfg.minWithdraw) return ctx.reply(`🔴 Minimum ${tk(cfg.minWithdraw)} তুলতে হবে।`);
+        const lim = wcfg.limits[s.method] || { min: 0, max: Infinity };
+        const mn = Math.max(cfg.minWithdraw, lim.min);
+        if (amount < mn) return ctx.reply(`🔴 Minimum ${tk(mn)} তুলতে হবে।`);
+        if (amount > lim.max) return ctx.reply(`🔴 Maximum ${tk(lim.max)} তুলতে পারবেন।`);
         if (amount > bal) return ctx.reply(`🔴 যথেষ্ট OTP balance নেই। আছে ${tk(bal)}।`);
         if (!METHODS[s.method] || !s.account) return ctx.reply("⚠️ আবার শুরু করুন।");
         if (wcfg.methods[s.method] === false) return ctx.reply("🔴 এই method এখন বন্ধ।");
