@@ -19,6 +19,7 @@
 */
 
 import http from "http";
+import https from "https";
 import crypto from "crypto";
 import { Telegraf, Markup } from "telegraf";
 import admin from "firebase-admin";
@@ -96,7 +97,16 @@ admin.initializeApp({
 const db = admin.firestore();
 const { FieldValue, Timestamp } = admin.firestore;
 
-const bot = new Telegraf(BOT_TOKEN, { handlerTimeout: Infinity });
+const bot = new Telegraf(BOT_TOKEN, {
+  handlerTimeout: Infinity,
+  telegram: {
+    agent: new https.Agent({
+      keepAlive: false,          // 🔑 প্রতিবার নতুন কানেকশন — stale socket এড়াতে
+      timeout: 60000,            // ৬০ সেকেন্ড সকেট টাইমআউট
+      maxSockets: 20,
+    }),
+  },
+});
 
 /* ------------------------------------------------------------------ */
 /*  CONSTANTS                                                          */
@@ -1617,34 +1627,48 @@ bot.action(
         let sent = false;
         for (let attempt = 1; attempt <= 3 && !sent; attempt++) {
           try {
+            // 🥇 চেষ্টা ১: Storage Chat-এ আপলোড + copyMessage
             if (STORAGE_CHAT_ID) {
-              const stored = await bot.telegram.sendDocument(
-                STORAGE_CHAT_ID,
-                { source: buf, filename: fileName },
-                {
-                  caption: `📦 <b>All Files Archive</b> (${actualMB} MB, ${rowsInChunk} rows)\n👤 Admin: ${esc(ctx.from.username || ctx.from.id)}`,
+              try {
+                const stored = await bot.telegram.sendDocument(
+                  STORAGE_CHAT_ID,
+                  { source: buf, filename: fileName },
+                  {
+                    caption: `📦 <b>All Files Archive</b> (${actualMB} MB, ${rowsInChunk} rows)\n👤 Admin: ${esc(ctx.from.username || ctx.from.id)}`,
+                    parse_mode: "HTML",
+                  }
+                );
+                await bot.telegram.copyMessage(adminChatId, STORAGE_CHAT_ID, stored.message_id, {
+                  caption,
                   parse_mode: "HTML",
-                }
-              );
-              await bot.telegram.copyMessage(adminChatId, STORAGE_CHAT_ID, stored.message_id, {
-                caption,
-                parse_mode: "HTML",
-              });
+                });
+                sent = true;
+              } catch (storageErr) {
+                // 🔴 Storage Chat ফেল করলে → সরাসরি অ্যাডমিনকে পাঠাও
+                console.error(`af_dl Storage failed (${actualMB}MB), fallback to direct:`, storageErr.message);
+                await bot.telegram.sendDocument(
+                  adminChatId,
+                  { source: buf, filename: fileName },
+                  { caption: caption + "\n\n<i>⚠️ Storage Chat-এ আর্কাইভ করা যায়নি — Render logs দেখুন।</i>", parse_mode: "HTML" }
+                );
+                sent = true;
+              }
             } else {
+              // Storage Chat নেই → সরাসরি
               await bot.telegram.sendDocument(
                 adminChatId,
                 { source: buf, filename: fileName },
                 { caption, parse_mode: "HTML" }
               );
+              sent = true;
             }
-            sent = true;
-            totalRowsSent += rowsInChunk;
+            if (sent) totalRowsSent += rowsInChunk;
           } catch (e) {
             const msg = e.message || "";
-            const isSocket = /socket hang up|ECONNRESET|ETIMEDOUT|EPIPE|EFATAL/i.test(msg);
+            const isSocket = /socket hang up|ECONNRESET|ETIMEDOUT|EPIPE|EFATAL|timeout/i.test(msg);
             console.error(`af_dl attempt ${attempt}/3 failed (Part ${chunkIndex}, ${actualMB}MB):`, msg);
             if (attempt === 3 || !isSocket) {
-              await ctx.reply(`⚠️ Part ${chunkIndex} পাঠাতে সমস্যা (${actualMB} MB, ${rowsInChunk} rows)।\n\nআবার চেষ্টা করুন।`);
+              await ctx.reply(`⚠️ Part ${chunkIndex} পাঠাতে সমস্যা (${actualMB} MB, ${rowsInChunk} rows)।\n\nফাইল: ${fileName}\n\nRender logs দেখুন।`);
               break;
             }
             await sleep(3000 * attempt);
