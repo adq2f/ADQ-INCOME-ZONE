@@ -63,6 +63,15 @@ if (!process.env.FIREBASE_SERVICE_ACCOUNT) {
   process.exit(1);
 }
 const EXPORT_SECRET = process.env.EXPORT_SECRET || BOT_TOKEN;
+// 📦 Storage Chat: copyMessage দিয়ে রিপোর্ট পাঠাতে ব্যবহার হবে (ঐচ্ছিক)
+// Telegram group/channel-এর ID দিন (যেমন -1001234567890) অথবা নিজের user ID
+// না দিলে সরাসরি sendDocument দিয়ে পাঠানো হবে (লিংক ছাড়াই)
+const STORAGE_CHAT_ID = (process.env.STORAGE_CHAT_ID || "").trim();
+if (STORAGE_CHAT_ID) {
+  console.log(`📦 Storage Chat: ${STORAGE_CHAT_ID} — copyMessage মোড চালু`);
+} else {
+  console.log("📦 Storage Chat: সেট নেই — সরাসরি sendDocument মোড");
+}
 
 let sa;
 try {
@@ -1827,26 +1836,85 @@ async function processBad(ctx, session) {
   const stamp = fmtDate(new Date());
   const dateStr = stampForFile();
 
-  await ctx.reply("⏳ ইউজারদের রিপোর্ট ফাইল আপলোড করে লিংক পাঠানো হচ্ছে...");
+  await ctx.reply(
+    STORAGE_CHAT_ID
+      ? "⏳ ইউজারদের রিপোর্ট ফাইল Storage-এ আপলোড করে copyMessage দিয়ে পাঠানো হচ্ছে..."
+      : "⏳ ইউজারদের রিপোর্ট ফাইল সরাসরি পাঠানো হচ্ছে..."
+  );
 
   for (const g of gl) {
     if (!/^\d+$/.test(g.userId)) continue;
+    const userChatId = Number(g.userId);
     const totals = totalsBlock(g.good + g.bad, g.good, g.bad, g.earned);
+    const fileName = `${slugOf(task.title)}_result_${g.userId}_${dateStr}.xlsx`;
+    const userCaption =
+      `📊 <b>আপনার রেজাল্ট রিপোর্ট</b>\n\n📋 Task: ${esc(task.title)}\n📅 Date: ${stamp}\n\n${totals}\n\n<i>এই ফাইলটি শুধু আপনারই — অন্য কারো অ্যাকাউন্ট নেই।</i>`;
+    const archiveCaption =
+      `📦 <b>Report Archive</b>\n👤 ${esc(g.username)} (UID: <code>${g.userId}</code>)\n📋 ${esc(task.title)}\n📅 ${stamp}\n\n🟢 ${g.good}  🔴 ${g.bad}  💰 ${tk(g.earned)}`;
 
     try {
       const rbuf = await buildUserReport(task, fieldsList, g, userItems.get(g.userId) || []);
-      const fileName = `${slugOf(task.title)}_result_${g.userId}_${dateStr}.xlsx`;
 
-      const uploaded = await uploadToTfLink(rbuf, fileName);
-      if (!uploaded) throw new Error("Link generation failed");
-
-      const msgText = `🔗 <b>Report File Download Link:</b>\n${uploaded.link}\n\n📋 Task: ${esc(task.title)}\n📅 Date: ${stamp}\n\n${totals}\n\n<i>⚠️ Report File ৩ থেকে ৭ দিন সচল থাকবে। তাই ফাইলটি ডাউনলোড করে নিজের ডিভাইসে সেভ করে রাখুন।</i>`;
-      await bot.telegram.sendMessage(Number(g.userId), msgText, { parse_mode: "HTML", disable_web_page_preview: true });
+      if (STORAGE_CHAT_ID) {
+        // ✅ ১) Storage Chat-এ আপলোড
+        const stored = await bot.telegram.sendDocument(
+          STORAGE_CHAT_ID,
+          { source: rbuf, filename: fileName },
+          { caption: archiveCaption, parse_mode: "HTML" }
+        );
+        // ✅ ২) copyMessage — ইউজারের ইনবক্সে (লিংক নয়, সরাসরি ফাইল)
+        await bot.telegram.copyMessage(
+          userChatId,
+          STORAGE_CHAT_ID,
+          stored.message_id,
+          { caption: userCaption, parse_mode: "HTML" }
+        );
+      } else {
+        // ✅ STORAGE_CHAT_ID না থাকলে — সরাসরি sendDocument (লিংক ছাড়াই)
+        await bot.telegram.sendDocument(
+          userChatId,
+          { source: rbuf, filename: fileName },
+          { caption: userCaption, parse_mode: "HTML" }
+        );
+      }
     } catch (e) {
-      console.error(`report link failed (${g.userId}):`, e.message);
-      await dm(g.userId, `📊 <b>রেজাল্ট প্রস্তুত!</b>\n\n📋 ${esc(task.title)}\n📅 ${stamp}\n\n${totals}\n\n⚠️ ফাইল লিংক তৈরি করতে সমস্যা হয়েছে।`);
+      console.error(`report send failed (${g.userId}):`, e.message);
+
+      // 429 = rate limit → retry
+      const retry = e.response?.parameters?.retry_after;
+      if (retry) {
+        await sleep((retry + 1) * 1000);
+        try {
+          const rbuf2 = await buildUserReport(task, fieldsList, g, userItems.get(g.userId) || []);
+          if (STORAGE_CHAT_ID) {
+            const stored2 = await bot.telegram.sendDocument(
+              STORAGE_CHAT_ID,
+              { source: rbuf2, filename: fileName },
+              { caption: archiveCaption, parse_mode: "HTML" }
+            );
+            await bot.telegram.copyMessage(userChatId, STORAGE_CHAT_ID, stored2.message_id, {
+              caption: userCaption,
+              parse_mode: "HTML",
+            });
+          } else {
+            await bot.telegram.sendDocument(
+              userChatId,
+              { source: rbuf2, filename: fileName },
+              { caption: userCaption, parse_mode: "HTML" }
+            );
+          }
+        } catch (e2) {
+          console.error(`retry failed (${g.userId}):`, e2.message);
+        }
+      } else if (!String(e.message).includes("403")) {
+        // 403 = ইউজার বট ব্লক করেছে → টেক্সট ফলব্যাক
+        await dm(
+          g.userId,
+          `📊 <b>রেজাল্ট প্রস্তুত!</b>\n\n📋 ${esc(task.title)}\n📅 ${stamp}\n\n${totals}\n\n⚠️ ফাইল পাঠাতে সমস্যা হয়েছে — admin-এর সাথে যোগাযোগ করুন।`
+        );
+      }
     }
-    await sleep(3000);
+    await sleep(1500); // Telegram rate limit এড়াতে
   }
 }
 
