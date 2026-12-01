@@ -1677,24 +1677,62 @@ bot.action(
           }
         }
 
-        // 🥈 চেষ্টা ২: সরাসরি sendDocument (retry wrapper সহ)
+        // 🥈 চেষ্টা ২: সরাসরি sendDocument — adaptive fallback
         if (!sent) {
-          try {
-            await tgRetry(
-              () =>
-                bot.telegram.sendDocument(
-                  adminChatId,
-                  { source: buf, filename: fileName },
-                  {
-                    caption: caption + (STORAGE_CHAT_ID ? "\n\n<i>⚠️ Storage Chat-এ পাঠানো যায়নি।</i>" : ""),
-                    parse_mode: "HTML",
-                  }
-                ),
-              `af_dl-direct-${chunkIndex}`
-            );
-            sent = true;
-          } catch (e) {
-            console.error(`af_dl direct failed (Part ${chunkIndex}, ${actualMB}MB):`, e.message);
+          // 🧠 Adaptive: ৪৫MB ফেল → অর্ধেক → আবার অর্ধেক → min ৩০০ রো
+          const startSub = subs.length - rowsInChunk; // absolute start
+          let tryRows = rowsInChunk;
+
+          while (tryRows >= 300 && !sent) {
+            try {
+              let sendBuf, sendName, sendMB;
+              if (tryRows === rowsInChunk) {
+                sendBuf = buf;
+                sendName = fileName;
+                sendMB = actualMB;
+              } else {
+                // নতুন করে ছোট sheet বানাও (শুধু tryRows রো)
+                const tiny = newSheet();
+                const slice = subs.slice(startSub, startSub + tryRows);
+                slice.forEach((sb, idx) => {
+                  tiny.ws.addRow([
+                    startSub + idx + 1,
+                    ...subValues(sb, fields),
+                    sb.username || "",
+                    String(sb.userId || ""),
+                    fmtDate(sb.submittedAt),
+                  ]);
+                });
+                sendBuf = Buffer.from(await tiny.wb.xlsx.writeBuffer());
+                sendMB = (sendBuf.length / (1024 * 1024)).toFixed(2);
+                sendName = `${slugOf(task.title)}_ALL_PENDING_Part${chunkIndex}_${tryRows}rows_${stampForFile()}.xlsx`;
+                console.log(`[af_dl] Retrying with ${tryRows} rows (${sendMB} MB) after fail at ${actualMB} MB`);
+              }
+
+              await tgRetry(
+                () =>
+                  bot.telegram.sendDocument(
+                    adminChatId,
+                    { source: sendBuf, filename: sendName },
+                    {
+                      caption:
+                        `📥 <b>All Pending — Part ${chunkIndex}</b>\n📋 ${esc(task.title)}\n📊 Rows: ${tryRows}\n📦 ${sendMB} MB` +
+                        (tryRows < rowsInChunk ? `\n<i>(⚠️ ${actualMB}MB আপলোড ফেল → ${sendMB}MB-এ ভাগ)</i>` : ""),
+                      parse_mode: "HTML",
+                    }
+                  ),
+                `af_dl-adaptive-${chunkIndex}-${tryRows}`
+              );
+
+              sent = true;
+              rowsInChunk -= tryRows; // বাকি রো পরের loop-এ যাবে
+              console.log(`[af_dl] Success: ${tryRows} rows @ ${sendMB} MB`);
+            } catch (e) {
+              console.error(`[af_dl] ${tryRows} rows (${tryRows === rowsInChunk ? actualMB : "smaller"}) failed:`, e.message);
+              if (tryRows <= 300) break;
+              tryRows = Math.floor(tryRows / 2); // অর্ধেক করো
+              await sleep(3000);
+            }
           }
         }
 
