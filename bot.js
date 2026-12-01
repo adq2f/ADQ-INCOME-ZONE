@@ -1560,6 +1560,7 @@ bot.action(
   adminCb(async (ctx) => {
     await ctx.answerCbQuery("⏳ Excel তৈরি হচ্ছে...");
     const taskId = ctx.match[1];
+    const adminChatId = ctx.chat.id;
     try {
       const [tSnap, snap] = await Promise.all([
         db.collection("tasks").doc(taskId).get(),
@@ -1591,7 +1592,7 @@ bot.action(
       let chunkIndex = 1;
       let rowsInChunk = 0;
 
-      await ctx.reply("⏳ ফাইল তৈরি ও আপলোড হচ্ছে, অপেক্ষা করুন...");
+      await ctx.reply("⏳ Excel তৈরি হচ্ছে, সরাসরি পাঠানো হবে...");
 
       for (let i = 0; i < subs.length; i++) {
         const sub = subs[i];
@@ -1601,22 +1602,57 @@ bot.action(
         if (rowsInChunk === CHUNK_SIZE || i === subs.length - 1) {
           const buf = Buffer.from(await wb.xlsx.writeBuffer());
           const fileName = `${slugOf(task.title)}_ALL_PENDING_Part${chunkIndex}_${stampForFile()}.xlsx`;
-          const uploaded = await uploadToTfLink(buf, fileName);
+          const caption =
+            `📥 <b>All Pending Files — Part ${chunkIndex}</b>\n\n📋 Task: ${esc(task.title)}\n📊 Rows in this part: <b>${rowsInChunk}</b>\n📦 Part: ${chunkIndex}\n\n<i>এই ফাইলে এই task-এর সব pending submission আছে।</i>`;
 
-          if (uploaded) {
-            await ctx.reply(
-              `🔗 <b>All Files Download Link (Part ${chunkIndex}):</b>\n${uploaded.link}\n\n📋 Task: ${esc(task.title)}\n📊 Rows in this part: ${rowsInChunk}\n\n<i>⚠️ লিংকটি ৭ দিন সচল থাকবে। ফাইলটি ডাউনলোড করে সেভ করে রাখুন।</i>`,
-              { parse_mode: "HTML", disable_web_page_preview: true }
-            );
-          } else {
-            await ctx.reply(`⚠️ Part ${chunkIndex} আপলোড করতে সমস্যা হয়েছে (Render logs দেখুন)।`);
+          try {
+            if (STORAGE_CHAT_ID) {
+              // ✅ Storage Chat-এ আপলোড → copyMessage দিয়ে admin-এর ইনবক্সে
+              const stored = await bot.telegram.sendDocument(
+                STORAGE_CHAT_ID,
+                { source: buf, filename: fileName },
+                {
+                  caption: `📦 <b>All Files Archive</b>\n👤 Admin: ${esc(ctx.from.username || ctx.from.id)}\n${caption}`,
+                  parse_mode: "HTML",
+                }
+              );
+              await bot.telegram.copyMessage(adminChatId, STORAGE_CHAT_ID, stored.message_id, {
+                caption,
+                parse_mode: "HTML",
+              });
+            } else {
+              // ✅ STORAGE_CHAT_ID না থাকলে — সরাসরি sendDocument
+              await bot.telegram.sendDocument(
+                adminChatId,
+                { source: buf, filename: fileName },
+                { caption, parse_mode: "HTML" }
+              );
+            }
+          } catch (e) {
+            console.error(`af_dl send failed (part ${chunkIndex}):`, e.message);
+            const retry = e.response?.parameters?.retry_after;
+            if (retry) {
+              await sleep((retry + 1) * 1000);
+              try {
+                await bot.telegram.sendDocument(
+                  adminChatId,
+                  { source: buf, filename: fileName },
+                  { caption, parse_mode: "HTML" }
+                );
+              } catch (e2) {
+                console.error(`af_dl retry failed:`, e2.message);
+                await ctx.reply(`⚠️ Part ${chunkIndex} পাঠাতে সমস্যা হয়েছে — Render logs দেখুন।`);
+              }
+            } else {
+              await ctx.reply(`⚠️ Part ${chunkIndex} পাঠাতে সমস্যা হয়েছে — Render logs দেখুন।`);
+            }
           }
 
           chunkIndex++;
           rowsInChunk = 0;
           if (i < subs.length - 1) {
             ({ wb, ws } = newSheet());
-            await sleep(2000);
+            await sleep(1500);
           }
         }
       }
