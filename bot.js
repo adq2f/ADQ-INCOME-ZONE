@@ -30,6 +30,7 @@ import { createNumberPanel } from "./number_panel.js";
 import { createI18n, LANGS, LANG_CODES, NT } from "./i18n.js";
 import { createTools } from "./tools.js";
 import { createShop } from "./shop.js";
+import { createProof } from "./proof.js";
 
 /* ------------------------------------------------------------------ */
 /*  KEEP-ALIVE HTTP SERVER (Render + UptimeRobot)                      */
@@ -101,6 +102,7 @@ const BTN = {
   refer: "🎁 Refer",
   number: "📱 NUMBER PANEL",
   shop: "🛍 ADQ-SHOP",
+  transfer: "🔄 Balance Transfer",
   lang: "🌐 Language",
 };
 const ABTN = {
@@ -132,6 +134,7 @@ const PERMS = {
   otp: "📱 OTP Admin",
   shop: "🛍 Shop",
   storage: "🗄 Storage",
+  proof: "📣 Payment Proof",
 };
 
 // Telegram button রঙ: "success" = সবুজ, "danger" = লাল, "primary" = নীল
@@ -153,7 +156,8 @@ const buildMainMenu = (isStaff) => {
     [BTN.withdraw, BTN.leaderboard],
     [BTN.profile, BTN.history],
     [BTN.refer, BTN.number],
-    [BTN.shop, BTN.lang],
+    [BTN.shop, BTN.transfer],
+    [BTN.lang],
   ];
   if (isStaff) rows.push([ABTN.panel]);
   return Markup.keyboard(rows.map((row) => row.map(kbBtn))).resize();
@@ -433,6 +437,7 @@ async function liveTick() {
   const now = Date.now();
   let n = 0;
   for (const [key, v] of [...live]) {
+    if (!live.has(key)) continue;
     if (now - v.born > LIVE_LIFE) { live.delete(key); continue; }
     if (now - v.last < v.ms) continue;
     if (n >= 15) break;
@@ -657,6 +662,13 @@ async function wipeScreens(ctx) {
 // ১) ভাষা: অনুবাদ করা মেনু বাটন চাপলে আসল বাটন হিসেবে চেনা (সবার আগে)
 bot.use(I18N.middleware);
 
+// ৩) কোনো বাটনে চাপলে সেই মেসেজের "লাইভ আপডেট" বন্ধ (নইলে Back করার পরও পুরনো টাইমার-পোস্ট ফিরে আসত)
+bot.use(async (ctx, next) => {
+  const cm = ctx.callbackQuery?.message;
+  if (cm?.chat && cm.message_id) live.delete(`${cm.chat.id}:${cm.message_id}`);
+  return next();
+});
+
 // ২) screen cleaner
 bot.use(async (ctx, next) => {
   if (ctx.chat && ctx.chat.type !== "private") return;
@@ -801,13 +813,14 @@ async function cmdTasks(ctx) {
 
 function tkd(n) { return TOOLS.tkd(n); }
 const balanceText = (u) =>
-  `${hd("💰", "ব্যালেন্স")}\n💰 Task Balance: <b>${tkd(u.balance)}</b>\n📱 OTP Balance: <b>${tkd(u.otpBalance)}</b> (OTP: ${u.otpCount || 0})\n🛍 Shop Balance: <b>${tkd(u.shopBalance)}</b>\n\n🟢 Good: ${u.totalGood || 0}\n🔴 Bad: ${u.totalBad || 0}\n🟡 Pending: ${u.totalPending || 0}\n\n${TOOLS.rateLine()}\n<i>🔄 এই মেসেজ নিজে নিজে আপডেট হয়</i>`;
+  `${hd("💰", "ব্যালেন্স")}\n💰 Task Balance: <b>${tkd(u.balance)}</b>\n📱 OTP Balance: <b>${tkd(u.otpBalance)}</b> (OTP: ${u.otpCount || 0})\n🛍 Shop Balance: <b>${tkd(u.shopBalance)}</b>\n\n🟢 Good: ${u.totalGood || 0}\n🔴 Bad: ${u.totalBad || 0}\n🟡 Pending: ${u.totalPending || 0}\n\n${TOOLS.rateLine()}\n<i>🔄 এই মেসেজ নিজে নিজে আপডেট হয়</i>\n\n💡 <i>Task / OTP / Shop ব্যালেন্সের মধ্যে টাকা সরাতে নিচের <b>Balance Transfer</b> বাটন চাপুন।</i>`;
+const balanceKb = () => Markup.inlineKeyboard([[ib("🔄 Balance Transfer", "sh_tr", "primary")]]);
 async function cmdBalance(ctx) {
   const u = await needUser(ctx);
   if (!u) return;
-  const m = await ctx.reply(balanceText(u), { parse_mode: "HTML" });
+  const m = await ctx.reply(balanceText(u), { parse_mode: "HTML", reply_markup: balanceKb().reply_markup });
   const uid = ctx.from.id;
-  liveReg(ctx.chat.id, m.message_id, async () => ({ text: balanceText(await getUser(uid)) }), 8000);
+  liveReg(ctx.chat.id, m.message_id, async () => ({ text: balanceText(await getUser(uid)), kb: balanceKb() }), 8000);
   return m;
 }
 
@@ -817,14 +830,22 @@ async function getReferCommission() {
 }
 
 async function getWdConfig() {
-  const [s, pm] = await Promise.all([
+  const [s, pm, lm] = await Promise.all([
     db.collection("settings").doc("withdraw_config").get(),
     db.collection("settings").doc("payment_methods").get(),
+    db.collection("settings").doc("withdraw_limits").get(),
   ]);
   const d = s.exists ? s.data() : {};
   const methods = { bkash: true, nagad: true, rocket: true, binance: true, ...(pm.exists ? pm.data() : {}) };
   const anyMethod = Object.keys(METHODS).some((m) => methods[m] !== false);
   const masterOn = d.withdrawEnabled !== false;
+  const gmin = Number(d.minWithdraw ?? 100), gmax = Number(d.maxWithdraw ?? 50000);
+  const lim = lm.exists ? lm.data() : {};
+  const limits = {};
+  for (const m of Object.keys(METHODS)) {
+    const mn = Number(lim[m]?.min), mx = Number(lim[m]?.max);
+    limits[m] = { min: mn > 0 ? mn : gmin, max: mx > 0 ? mx : gmax };
+  }
   return {
     minWithdraw: Number(d.minWithdraw ?? 100),
     maxWithdraw: Number(d.maxWithdraw ?? 50000),
@@ -832,6 +853,7 @@ async function getWdConfig() {
     anyMethod,
     withdrawEnabled: masterOn && anyMethod,
     methods,
+    limits,
   };
 }
 
@@ -850,18 +872,19 @@ async function cmdWithdraw(ctx) {
   const cfg = await getWdConfig();
   if (!cfg.withdrawEnabled) return ctx.reply("🔴 এখন withdraw বন্ধ।");
   const bal = Number(u.balance) || 0;
-  if (bal < cfg.minWithdraw) {
-    return ctx.reply(`🔴 Minimum ${tk(cfg.minWithdraw)} দরকার। আছে ${tk(bal)}।\n\n<i>OTP Balance তুলতে NUMBER PANEL → OTP Withdraw ব্যবহার করুন।</i>`, { parse_mode: "HTML" });
-  }
   const on = Object.keys(METHODS).filter((m) => cfg.methods[m] !== false);
   if (!on.length) return ctx.reply("🔴 এখন কোনো payment method চালু নেই।");
+  const minAny = Math.min(...on.map((m) => cfg.limits[m].min));
+  if (bal < minAny) {
+    return ctx.reply(`🔴 Minimum ${tk(minAny)} দরকার। আছে ${tk(bal)}।\n\n<i>OTP Balance তুলতে NUMBER PANEL → OTP Withdraw ব্যবহার করুন।</i>`, { parse_mode: "HTML" });
+  }
   const rows = on.map((m) => {
     const n = u.wallets?.[m]?.number;
     return [ib(n ? `${NT}${METHODS[m]} — ${n}` : `${METHODS[m]} — নম্বর সেট করুন`, `wd_pick:${m}`, "primary")];
   });
   rows.push([ib("Cancel", "wd_no", "danger")]);
   return ctx.reply(
-    `${hd("💸", "Withdraw (Task Balance)")}\n💰 Balance: <b>${tk(bal)}</b>\n📉 Min: ${tk(cfg.minWithdraw)}\n\nকোন method-এ তুলবেন? নম্বর সেট না থাকলে এখানেই সেট করতে পারবেন।\n<i>OTP Balance তুলতে NUMBER PANEL → OTP Withdraw ব্যবহার করুন।</i>`,
+    `${hd("💸", "Withdraw (Task Balance)")}\n💰 Balance: <b>${tk(bal)}</b>\n📉 Min – Max:\n${on.map((m) => `💳 ${METHODS[m]}: ${tk(cfg.limits[m].min)} – ${tk(cfg.limits[m].max)}`).join("\n")}\n\nকোন method-এ তুলবেন? নম্বর সেট না থাকলে এখানেই সেট করতে পারবেন।\n<i>OTP Balance তুলতে NUMBER PANEL → OTP Withdraw ব্যবহার করুন।</i>`,
     kbx(Markup.inlineKeyboard(rows))
   );
 }
@@ -931,7 +954,7 @@ async function cmdWallet(ctx) {
 
 async function cmdHelp(ctx) {
   return ctx.reply(
-    `${hd("❓", "সাহায্য")}\n🚀 /start — অ্যাকাউন্ট তৈরি\n📱 /menu — মেইন মেনু\n📋 /tasks — টাস্ক লিস্ট\n💰 /balance — ব্যালেন্স\n💸 /withdraw — টাকা তোলা\n📜 /history — হিস্টোরি\n🏆 /leaderboard — টপ\n👤 /profile — প্রোফাইল\n🎁 /refer — রেফার\n📱 /number — Number Panel (OTP থেকে আয়)\n🌐 /language — ভাষা পরিবর্তন`,
+    `${hd("❓", "সাহায্য")}\n🚀 /start — অ্যাকাউন্ট তৈরি\n📱 /menu — মেইন মেনু\n📋 /tasks — টাস্ক লিস্ট\n💰 /balance — ব্যালেন্স\n💸 /withdraw — টাকা তোলা\n📜 /history — হিস্টোরি\n🏆 /leaderboard — টপ\n👤 /profile — প্রোফাইল\n🎁 /refer — রেফার\n📱 /number — Number Panel (OTP থেকে আয়)\n🔄 /transfer — ব্যালেন্স ট্রান্সফার\n🌐 /language — ভাষা পরিবর্তন`,
     { parse_mode: "HTML" }
   );
 }
@@ -962,10 +985,13 @@ async function cmdSetWallet(ctx) {
 const TOOLS = createTools({
   bot, db, Markup, ib, edit, screen, esc, tk, can, adminCb, Timestamp, commitOps, hd, NT, setSession, clearSession, round2,
 });
+const PROOF = createProof({
+  bot, db, Markup, ib, screen, esc, round2, adminCb, can, setSession, clearSession, safe, rate: TOOLS.rate, bn2en, METHODS, hd,
+});
 const SHOP = createShop({
   bot, db, FieldValue, Timestamp, Markup, ib, kbx, edit, screen, esc, tk, tkd, usdt: TOOLS.usdt, rate: TOOLS.rate, round2, bn2en,
   userRef, getUser, needUser, can, adminCb, setSession, clearSession, getSession, safe, hd, fmtDate, commitOps, dm,
-  ExcelJS, XLSX, downloadTg, extOf,
+  ExcelJS, XLSX, downloadTg, extOf, proof: PROOF,
 });
 const NP = createNumberPanel({
   bot, db, FieldValue, Timestamp, Markup, ib, kbx, edit, esc, tk, tkd, round2, bn2en, METHODS,
@@ -988,6 +1014,7 @@ const USER_ROUTES = [
   ["refer", BTN.refer, cmdRefer],
   ["number", BTN.number, (ctx) => NP.open(ctx)],
   ["shop", BTN.shop, (ctx) => SHOP.open(ctx)],
+  ["transfer", BTN.transfer, (ctx) => SHOP.openTransfer(ctx)],
   ["language", BTN.lang, cmdLanguage],
   ["wallet", null, cmdWallet],
   ["help", null, cmdHelp],
@@ -1245,7 +1272,7 @@ async function submitFile(ctx, session) {
 /*  WITHDRAW CALLBACKS (Task Balance)                                  */
 /* ------------------------------------------------------------------ */
 const wdAmountText = (method, account, cfg, bal) =>
-  `${hd("💳", METHODS[method])}\n📱 <code>${esc(account)}</code>\n\n💰 Balance: <b>${tk(bal)}</b>\n📉 Min: ${tk(cfg.minWithdraw)}  📈 Max: ${tk(cfg.maxWithdraw)}\n\nকত টাকা তুলবেন? (শুধু সংখ্যা):`;
+  `${hd("💳", METHODS[method])}\n📱 <code>${esc(account)}</code>\n\n💰 Balance: <b>${tk(bal)}</b>\n📉 Min: ${tk(cfg.limits[method].min)}  📈 Max: ${tk(cfg.limits[method].max)}\n\nকত টাকা তুলবেন? (শুধু সংখ্যা):`;
 const wdAmountKb = (method) =>
   Markup.inlineKeyboard([[ib("✏️ নম্বর বদলান", `wd_chg:${method}`), ib("Cancel", "wd_no", "danger")]]);
 
@@ -1258,6 +1285,9 @@ bot.action(
     if (!u) return ctx.answerCbQuery("আগে /start দিন।", { show_alert: true });
     if (!cfg.withdrawEnabled) return ctx.answerCbQuery("🔴 এখন withdraw বন্ধ।", { show_alert: true });
     if (cfg.methods[method] === false) return ctx.answerCbQuery("🔴 এই method এখন বন্ধ।", { show_alert: true });
+    if ((Number(u.balance) || 0) < cfg.limits[method].min) {
+      return ctx.answerCbQuery(`🔴 ${METHODS[method]}-এ Minimum ${tk(cfg.limits[method].min)} লাগবে। আছে ${tk(u.balance)}।`, { show_alert: true });
+    }
     await ctx.answerCbQuery();
     const account = u.wallets?.[method]?.number;
     if (account) {
@@ -1347,7 +1377,7 @@ const HUB_ITEMS = [
   ["bc", "📢 Broadcast", "ap:bc", "danger"], ["settings", "⚙️ Settings", "ap:settings", "primary"],
   ["otp", "📱 OTP Admin", "npa_home", "success"], ["shop", "🛍 Shop", "sha_home", "success"],
   ["shop", "💳 Shop Deposits", "sha_deps", "primary"], ["settings", "💱 USDT Rate", "ur_home", "primary"],
-  ["storage", "🗄 Storage", "st_home", "danger"], ["owner", "👮 Sub Admins", "ap:subs", "primary"],
+  ["proof", "📣 Payment Proof", "pf_home", "success"], ["storage", "🗄 Storage", "st_home", "danger"], ["owner", "👮 Sub Admins", "ap:subs", "primary"],
 ];
 async function hubView(id) {
   const u = await getUser(id);
@@ -1870,6 +1900,7 @@ bot.action(
       w.userId,
       `✅ <b>Withdraw Approved!</b>\n\n💰 ${tk(w.amount)}\n💳 ${esc(String(w.method).toUpperCase())}\n📱 ${esc(w.accountNum)}\n\nশীঘ্রই পেমেন্ট পাবেন। ধন্যবাদ! 🎉`
     );
+    PROOF.postWithdraw(w).catch((e) => console.error("proof:", e.message));
   }, "wd")
 );
 
@@ -2013,6 +2044,7 @@ async function renderSettings() {
     mb.slice(0, 2),
     mb.slice(2, 4),
     [ib(`🎁 Referral Commission বদলান (এখন ${rate}%)`, "setref_prompt", "primary")],
+    [ib("💳 Method Limits (Min/Max)", "wl_home", "primary")],
     [ib("📱 Number Panel (OTP) Settings", "npa_set", "success")],
   ]);
   return { text, kb };
@@ -2098,6 +2130,28 @@ bot.command(
     }
     await db.collection("settings").doc("referral_config").set({ commissionRate: rate }, { merge: true });
     return ctx.reply(`🟢 Referral Commission সফলভাবে ${rate}% সেট করা হয়েছে।`);
+  }, "settings")
+);
+
+/* ---- 💳 Method Limits (প্রতিটি পেমেন্ট method-এর Min/Max withdraw) ---- */
+async function limitsScreen(ctx) {
+  const c = await getWdConfig();
+  const rows = Object.keys(METHODS).map((m) => [ib(`${METHODS[m]}: ${tk(c.limits[m].min)} – ${tk(c.limits[m].max)}`, `wl_e:${m}`, "primary")]);
+  rows.push([ib("⬅️ Settings", "wl_back", "primary")]);
+  return screen(ctx,
+    `${hd("💳", "Method Limits")}\nপ্রতিটি method-এর <b>Minimum ও Maximum</b> withdraw আলাদা করে সেট করুন। বাটনে চাপুন:\n\n<i>Task ও OTP — দুই Withdraw-এই প্রযোজ্য (OTP-এর নিজস্ব Min বেশি হলে সেটাই ধরা হয়)।</i>`,
+    Markup.inlineKeyboard(rows));
+}
+bot.action("wl_home", adminCb(async (ctx) => { await ctx.answerCbQuery(); return limitsScreen(ctx); }, "settings"));
+bot.action("wl_back", adminCb(async (ctx) => { await ctx.answerCbQuery(); const r = await renderSettings(); return edit(ctx, r.text, r.kb); }, "settings"));
+bot.action(
+  /^wl_e:(bkash|nagad|rocket|binance)$/,
+  adminCb(async (ctx) => {
+    await ctx.answerCbQuery();
+    const m = ctx.match[1];
+    const c = await getWdConfig();
+    await setSession(ctx.from.id, { action: "wl_edit", method: m });
+    return ctx.reply(`✏️ <b>${METHODS[m]}</b> — এখন: ${tk(c.limits[m].min)} – ${tk(c.limits[m].max)}\n\nনতুন <b>Min ও Max</b> লিখুন। যেমন: <code>100 5000</code>\nবাতিল: /menu`, { parse_mode: "HTML" });
   }, "settings")
 );
 
@@ -2932,8 +2986,9 @@ bot.on(
         const cfg = await getWdConfig();
         const amount = Number(bn2en(text).replace(/,/g, ""));
         if (!Number.isFinite(amount) || amount <= 0) return ctx.reply("⚠️ শুধু সংখ্যা লিখুন। যেমন: 500");
-        if (amount < cfg.minWithdraw) return ctx.reply(`🔴 Minimum ${tk(cfg.minWithdraw)} তুলতে হবে।`);
-        if (amount > cfg.maxWithdraw) return ctx.reply(`🔴 Maximum ${tk(cfg.maxWithdraw)} তুলতে পারবেন।`);
+        const lim = cfg.limits[s.method] || { min: cfg.minWithdraw, max: cfg.maxWithdraw };
+        if (amount < lim.min) return ctx.reply(`🔴 ${METHODS[s.method] || ""} Minimum ${tk(lim.min)} তুলতে হবে।`);
+        if (amount > lim.max) return ctx.reply(`🔴 ${METHODS[s.method] || ""} Maximum ${tk(lim.max)} তুলতে পারবেন।`);
         if (amount > (Number(u.balance) || 0)) return ctx.reply(`🔴 যথেষ্ট balance নেই। আছে ${tk(u.balance)}।`);
         if (!METHODS[s.method] || !s.account) return ctx.reply("⚠️ আবার /withdraw দিন।");
         if (cfg.methods[s.method] === false) return ctx.reply("🔴 এই method এখন বন্ধ।");
@@ -2943,6 +2998,18 @@ bot.on(
           `${hd("💸", "Confirm Withdraw")}\n💰 Amount: <b>${tk(amount)}</b>\n💳 Method: <b>${s.method.toUpperCase()}</b>\n📱 Account: <code>${esc(s.account)}</code>\n\n🟢 Confirm করলে balance থেকে কাটা হবে।`,
           kbx(kb)
         );
+      }
+
+      case "wl_edit": {
+        if (!(await can(id, "settings"))) return denyStaff(ctx, id);
+        const mm = bn2en(text).match(/(\d+(?:\.\d+)?)\D+(\d+(?:\.\d+)?)/);
+        if (!mm || !METHODS[s.method]) return ctx.reply("⚠️ দুটো সংখ্যা লিখুন। যেমন: 100 5000");
+        const mn = Number(mm[1]), mx = Number(mm[2]);
+        if (mn <= 0 || mx < mn) return ctx.reply("⚠️ Max, Min-এর চেয়ে বড় হতে হবে।");
+        await db.collection("settings").doc("withdraw_limits").set({ [s.method]: { min: mn, max: mx } }, { merge: true });
+        await clearSession(id);
+        await ctx.reply(`✅ ${METHODS[s.method]}: ${tk(mn)} – ${tk(mx)} সেট হয়েছে।`);
+        return limitsScreen(ctx);
       }
 
       case "setref_wait": {
@@ -3187,6 +3254,7 @@ bot.on(
         return ctx.reply("📎 এখন ফাইল পাঠান। বাতিল করতে /menu দিন।");
 
       default:
+        if (String(s.action).startsWith("pf_")) return PROOF.handleText(ctx, s, text);
         if (String(s.action).startsWith("np")) return NP.handleText(ctx, s, text);
         if (String(s.action).startsWith("shop_")) return SHOP.handleText(ctx, s, text);
         if (String(s.action).startsWith("tool_")) return TOOLS.handleText(ctx, s, text);
@@ -3297,6 +3365,7 @@ startBot();
 
 NP.start().catch((e) => console.error("NumberPanel start failed:", e.message));
 TOOLS.start().catch((e) => console.error("Tools start failed:", e.message));
+PROOF.start();
 setInterval(() => liveTick().catch((e) => console.error("liveTick:", e.message)), 2500);
 
 (async () => {
@@ -3306,6 +3375,7 @@ setInterval(() => liveTick().catch((e) => console.error("liveTick:", e.message))
       { command: "start", description: "অ্যাকাউন্ট তৈরি / শুরু" },
       { command: "menu", description: "মেইন মেনু" },
       { command: "shop", description: "🛍 ADQ-SHOP" },
+      { command: "transfer", description: "🔄 Balance Transfer" },
       { command: "language", description: "🌐 Language / ভাষা" },
       { command: "tasks", description: "টাস্ক লিস্ট" },
       { command: "number", description: "Number Panel (OTP আয়)" },
