@@ -20,6 +20,8 @@
 
 import http from "http";
 import https from "https";
+import dns from "dns";
+dns.setDefaultResultOrder("ipv4first");
 import crypto from "crypto";
 import { Telegraf, Markup } from "telegraf";
 import admin from "firebase-admin";
@@ -101,12 +103,32 @@ const bot = new Telegraf(BOT_TOKEN, {
   handlerTimeout: Infinity,
   telegram: {
     agent: new https.Agent({
-      keepAlive: false,          // 🔑 প্রতিবার নতুন কানেকশন — stale socket এড়াতে
-      timeout: 60000,            // ৬০ সেকেন্ড সকেট টাইমআউট
-      maxSockets: 20,
+      keepAlive: true,
+      maxSockets: 50,
+      maxFreeSockets: 10,
+      timeout: 120000,
+      family: 4,
     }),
   },
 });
+
+// 🔁 Telegram API retry — ETIMEDOUT / socket hang up / network error-এ ৪ বার চেষ্টা
+const tgRetry = async (fn, label = "tg") => {
+  let lastErr;
+  for (let i = 1; i <= 4; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      lastErr = e;
+      const msg = String(e.message || "");
+      const isNet = /ETIMEDOUT|socket hang up|ECONNRESET|EPIPE|EFATAL|ENETUNREACH|EAI_AGAIN|timeout/i.test(msg);
+      console.error(`[${label}] attempt ${i}/4 failed:`, msg.slice(0, 140));
+      if (!isNet || i === 4) throw e;
+      await new Promise((r) => setTimeout(r, 2000 * i));
+    }
+  }
+  throw lastErr;
+};
 
 /* ------------------------------------------------------------------ */
 /*  CONSTANTS                                                          */
@@ -1584,10 +1606,10 @@ bot.action(
         .map((d) => d.data())
         .sort((a, b) => (toDate(a.submittedAt)?.getTime() || 0) - (toDate(b.submittedAt)?.getTime() || 0));
 
-      // 🎯 ৪ MB অটো চাংক
-      const TARGET_PART_BYTES = 4 * 1024 * 1024;
-      const MIN_ROWS_PER_PART = 300;
-      const MAX_ROWS_PER_PART = 80000;
+      // 🎯 স্মার্ট চাংক: ৪৫ MB পর্যন্ত একটাই ফাইলে (Telegram ৫০ MB লিমিটের নিরাপদ নিচে)
+      const TARGET_PART_BYTES = 45 * 1024 * 1024;  // ৪৫ MB
+      const MIN_ROWS_PER_PART = 1;
+      const MAX_ROWS_PER_PART = 200000;
 
       const n = fields.length;
       const newSheet = () => {
@@ -1614,7 +1636,7 @@ bot.action(
       let bytesInChunk = 0;
       let totalRowsSent = 0;
 
-      await ctx.reply("⏳ ফাইল তৈরি হচ্ছে (৪ MB অটো-চাংক)...");
+      await tgRetry(() => ctx.reply("⏳ ফাইল তৈরি হচ্ছে (৪ MB অটো-চাংক)..."), "af_dl-start");
 
       const flushChunk = async (isLast) => {
         if (rowsInChunk === 0) return;
@@ -1625,54 +1647,67 @@ bot.action(
           `📥 <b>All Pending — Part ${chunkIndex}</b>\n\n📋 Task: ${esc(task.title)}\n📊 Rows: ${rowsInChunk}\n📦 Size: ${actualMB} MB\n\n<i>এই task-এর pending submission।</i>`;
 
         let sent = false;
-        for (let attempt = 1; attempt <= 3 && !sent; attempt++) {
+
+        // 🥇 চেষ্টা ১: Storage Chat-এ আপলোড + copyMessage (প্রতিটা ধাপে ৪ বার retry)
+        if (STORAGE_CHAT_ID) {
           try {
-            // 🥇 চেষ্টা ১: Storage Chat-এ আপলোড + copyMessage
-            if (STORAGE_CHAT_ID) {
-              try {
-                const stored = await bot.telegram.sendDocument(
+            const stored = await tgRetry(
+              () =>
+                bot.telegram.sendDocument(
                   STORAGE_CHAT_ID,
                   { source: buf, filename: fileName },
                   {
                     caption: `📦 <b>All Files Archive</b> (${actualMB} MB, ${rowsInChunk} rows)\n👤 Admin: ${esc(ctx.from.username || ctx.from.id)}`,
                     parse_mode: "HTML",
                   }
-                );
-                await bot.telegram.copyMessage(adminChatId, STORAGE_CHAT_ID, stored.message_id, {
+                ),
+              `af_dl-storage-${chunkIndex}`
+            );
+            await tgRetry(
+              () =>
+                bot.telegram.copyMessage(adminChatId, STORAGE_CHAT_ID, stored.message_id, {
                   caption,
                   parse_mode: "HTML",
-                });
-                sent = true;
-              } catch (storageErr) {
-                // 🔴 Storage Chat ফেল করলে → সরাসরি অ্যাডমিনকে পাঠাও
-                console.error(`af_dl Storage failed (${actualMB}MB), fallback to direct:`, storageErr.message);
-                await bot.telegram.sendDocument(
+                }),
+              `af_dl-copy-${chunkIndex}`
+            );
+            sent = true;
+          } catch (storageErr) {
+            console.error(`af_dl Storage+copy failed (${actualMB}MB), fallback to direct:`, storageErr.message);
+          }
+        }
+
+        // 🥈 চেষ্টা ২: সরাসরি sendDocument (retry wrapper সহ)
+        if (!sent) {
+          try {
+            await tgRetry(
+              () =>
+                bot.telegram.sendDocument(
                   adminChatId,
                   { source: buf, filename: fileName },
-                  { caption: caption + "\n\n<i>⚠️ Storage Chat-এ আর্কাইভ করা যায়নি — Render logs দেখুন।</i>", parse_mode: "HTML" }
-                );
-                sent = true;
-              }
-            } else {
-              // Storage Chat নেই → সরাসরি
-              await bot.telegram.sendDocument(
-                adminChatId,
-                { source: buf, filename: fileName },
-                { caption, parse_mode: "HTML" }
-              );
-              sent = true;
-            }
-            if (sent) totalRowsSent += rowsInChunk;
+                  {
+                    caption: caption + (STORAGE_CHAT_ID ? "\n\n<i>⚠️ Storage Chat-এ পাঠানো যায়নি।</i>" : ""),
+                    parse_mode: "HTML",
+                  }
+                ),
+              `af_dl-direct-${chunkIndex}`
+            );
+            sent = true;
           } catch (e) {
-            const msg = e.message || "";
-            const isSocket = /socket hang up|ECONNRESET|ETIMEDOUT|EPIPE|EFATAL|timeout/i.test(msg);
-            console.error(`af_dl attempt ${attempt}/3 failed (Part ${chunkIndex}, ${actualMB}MB):`, msg);
-            if (attempt === 3 || !isSocket) {
-              await ctx.reply(`⚠️ Part ${chunkIndex} পাঠাতে সমস্যা (${actualMB} MB, ${rowsInChunk} rows)।\n\nফাইল: ${fileName}\n\nRender logs দেখুন।`);
-              break;
-            }
-            await sleep(3000 * attempt);
+            console.error(`af_dl direct failed (Part ${chunkIndex}, ${actualMB}MB):`, e.message);
           }
+        }
+
+        if (sent) {
+          totalRowsSent += rowsInChunk;
+        } else {
+          await tgRetry(
+            () =>
+              ctx.reply(
+                `⚠️ Part ${chunkIndex} পাঠাতে সমস্যা (${actualMB} MB, ${rowsInChunk} rows)।\n\nফাইল: ${fileName}`
+              ),
+            `af_dl-warn-${chunkIndex}`
+          ).catch(() => {});
         }
 
         chunkIndex++;
@@ -1731,7 +1766,7 @@ bot.action(
   }, "process")
 );
 
-async function buildUserReport(task, fields, g, items) {
+async function buildUserReport(task, fields, g, items, options = {}) {
   const wb = new ExcelJS.Workbook();
   wb.creator = "ADQ Income Zone";
   wb.created = new Date();
@@ -1742,9 +1777,12 @@ async function buildUserReport(task, fields, g, items) {
   hr.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF4338CA" } };
   hr.alignment = { horizontal: "center", vertical: "middle" };
   const ordered = [...items.filter((x) => x.good), ...items.filter((x) => !x.good)];
-  ordered.forEach(({ s: sub, good }, i) => {
+  const startIdx = Number.isFinite(options.startIdx) ? options.startIdx : 0;
+  const endIdx = Number.isFinite(options.endIdx) ? options.endIdx : ordered.length;
+  const slice = ordered.slice(startIdx, endIdx);
+  slice.forEach(({ s: sub, good }, i) => {
     const vals = subValues(sub, fields);
-    const row = ws.addRow([i + 1, ...vals, good ? "GOOD" : "BAD", good ? g.price : 0]);
+    const row = ws.addRow([startIdx + i + 1, ...vals, good ? "GOOD" : "BAD", good ? g.price : 0]);
 
     let lastDataCol = 2;
     for (let j = 0; j < vals.length; j++) {
@@ -1756,8 +1794,9 @@ async function buildUserReport(task, fields, g, items) {
     row.getCell(2 + fields.length).font = { bold: true, color: { argb: good ? "FF047857" : "FFB91C1C" } };
   });
   ws.addRow([]);
+  const isFullReport = startIdx === 0 && endIdx === ordered.length;
   [
-    ["TOTAL SUBMIT", g.good + g.bad],
+    ["TOTAL SUBMIT", isFullReport ? g.good + g.bad : slice.length],
     ["TOTAL GOOD", g.good],
     ["TOTAL BAD", g.bad],
     ["TOTAL EARN", g.earned],
@@ -1767,6 +1806,112 @@ async function buildUserReport(task, fields, g, items) {
   for (let c = 1; c <= fields.length + 3; c++) ws.getColumn(c).width = c === 1 ? 6 : c <= fields.length + 1 ? 26 : 14;
   ws.views = [{ state: "frozen", ySplit: 1 }];
   return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+// 🚀 Auto-send: 45 MB পর্যন্ত এক ফাইলে, তার বেশি হলে auto-chunk
+async function sendUserReportAuto(task, fields, g, items, userChatId, baseName, userCaption, archiveCaption) {
+  const SOFT_LIMIT = 45 * 1024 * 1024; // ৪৫ MB (Telegram ৫০ MB লিমিটের নিরাপদ নিচে)
+
+  // প্রথমে পুরোটা বানাও
+  const fullBuf = await buildUserReport(task, fields, g, items);
+  const totalRows = items.length;
+  const actualMB = (fullBuf.length / (1024 * 1024)).toFixed(2);
+
+  // ✅ ৪৫ MB এর নিচে → এক ফাইলেই যাবে (৮০০ KB, ২ MB, ৫ MB, ২০ MB — সব)
+  if (fullBuf.length <= SOFT_LIMIT) {
+    const sendOne = async (buf, fname, cap) => {
+      if (STORAGE_CHAT_ID) {
+        const stored = await tgRetry(
+          () =>
+            bot.telegram.sendDocument(
+              STORAGE_CHAT_ID,
+              { source: buf, filename: fname },
+              { caption: archiveCaption || cap, parse_mode: "HTML" }
+            ),
+          `pb-storage-${g.userId}`
+        );
+        await tgRetry(
+          () =>
+            bot.telegram.copyMessage(userChatId, STORAGE_CHAT_ID, stored.message_id, {
+              caption: cap,
+              parse_mode: "HTML",
+            }),
+          `pb-copy-${g.userId}`
+        );
+      } else {
+        await tgRetry(
+          () =>
+            bot.telegram.sendDocument(
+              userChatId,
+              { source: buf, filename: fname },
+              { caption: cap, parse_mode: "HTML" }
+            ),
+          `pb-direct-${g.userId}`
+        );
+      }
+    };
+    await sendOne(fullBuf, baseName, `${userCaption}\n\n📦 <b>${totalRows} rows</b> · ${actualMB} MB`);
+    return { parts: 1, totalRows };
+  }
+
+  // 🟡 ৪৫ MB এর বেশি → auto-chunk
+  console.log(`[pb-${g.userId}] Report ${actualMB}MB > 45MB, chunking...`);
+  const ordered = [...items.filter((x) => x.good), ...items.filter((x) => !x.good)];
+  const total = ordered.length;
+  const approxRowsPerChunk = Math.max(1000, Math.floor((total * SOFT_LIMIT) / fullBuf.length));
+
+  let partNum = 1;
+  for (let start = 0; start < total; start += approxRowsPerChunk) {
+    const end = Math.min(start + approxRowsPerChunk, total);
+    const chunkBuf = await buildUserReport(task, fields, g, items, { startIdx: start, endIdx: end });
+    const chunkMB = (chunkBuf.length / (1024 * 1024)).toFixed(2);
+    const chunkName = baseName.replace(/\.xlsx$/, `_Part${partNum}.xlsx`);
+    const chunkCap =
+      `📊 <b>আপনার রেজাল্ট রিপোর্ট — Part ${partNum}</b>\n\n` +
+      `📋 Task: ${esc(task.title)}\n` +
+      `📊 Rows: ${end - start} of ${total}\n` +
+      `📦 Size: ${chunkMB} MB\n\n` +
+      `${totalsBlock(g.good + g.bad, g.good, g.bad, g.earned)}\n\n` +
+      `<i>বাকি অংশ পরের ফাইলে যাবে।</i>`;
+
+    try {
+      if (STORAGE_CHAT_ID) {
+        const stored = await tgRetry(
+          () =>
+            bot.telegram.sendDocument(
+              STORAGE_CHAT_ID,
+              { source: chunkBuf, filename: chunkName },
+              { caption: archiveCaption || chunkCap, parse_mode: "HTML" }
+            ),
+          `pb-chunk-storage-${g.userId}-${partNum}`
+        );
+        await tgRetry(
+          () =>
+            bot.telegram.copyMessage(userChatId, STORAGE_CHAT_ID, stored.message_id, {
+              caption: chunkCap,
+              parse_mode: "HTML",
+            }),
+          `pb-chunk-copy-${g.userId}-${partNum}`
+        );
+      } else {
+        await tgRetry(
+          () =>
+            bot.telegram.sendDocument(
+              userChatId,
+              { source: chunkBuf, filename: chunkName },
+              { caption: chunkCap, parse_mode: "HTML" }
+            ),
+          `pb-chunk-direct-${g.userId}-${partNum}`
+        );
+      }
+    } catch (e) {
+      console.error(`[pb-${g.userId}] Part ${partNum} failed:`, e.message);
+      throw e;
+    }
+    partNum++;
+    await sleep(1000);
+  }
+  return { parts: partNum - 1, totalRows: total };
 }
 
 async function processBad(ctx, session) {
@@ -1943,68 +2088,49 @@ async function processBad(ctx, session) {
       `📦 <b>Report Archive</b>\n👤 ${esc(g.username)} (UID: <code>${g.userId}</code>)\n📋 ${esc(task.title)}\n📅 ${stamp}\n\n🟢 ${g.good}  🔴 ${g.bad}  💰 ${tk(g.earned)}`;
 
     try {
-      const rbuf = await buildUserReport(task, fieldsList, g, userItems.get(g.userId) || []);
-
-      if (STORAGE_CHAT_ID) {
-        // ✅ ১) Storage Chat-এ আপলোড
-        const stored = await bot.telegram.sendDocument(
-          STORAGE_CHAT_ID,
-          { source: rbuf, filename: fileName },
-          { caption: archiveCaption, parse_mode: "HTML" }
-        );
-        // ✅ ২) copyMessage — ইউজারের ইনবক্সে (লিংক নয়, সরাসরি ফাইল)
-        await bot.telegram.copyMessage(
-          userChatId,
-          STORAGE_CHAT_ID,
-          stored.message_id,
-          { caption: userCaption, parse_mode: "HTML" }
-        );
-      } else {
-        // ✅ STORAGE_CHAT_ID না থাকলে — সরাসরি sendDocument (লিংক ছাড়াই)
-        await bot.telegram.sendDocument(
-          userChatId,
-          { source: rbuf, filename: fileName },
-          { caption: userCaption, parse_mode: "HTML" }
-        );
+      const userItemsArr = userItems.get(g.userId) || [];
+      // 🚀 Auto-send: ৪৫ MB পর্যন্ত এক ফাইলে, তার বেশি হলে auto-chunk
+      const result = await sendUserReportAuto(
+        task,
+        fieldsList,
+        g,
+        userItemsArr,
+        userChatId,
+        fileName,
+        userCaption,
+        archiveCaption
+      );
+      if (result.parts > 1) {
+        console.log(`[pb-${g.userId}] Sent ${result.parts} parts for ${result.totalRows} rows`);
       }
     } catch (e) {
       console.error(`report send failed (${g.userId}):`, e.message);
 
-      // 429 = rate limit → retry
       const retry = e.response?.parameters?.retry_after;
       if (retry) {
         await sleep((retry + 1) * 1000);
         try {
-          const rbuf2 = await buildUserReport(task, fieldsList, g, userItems.get(g.userId) || []);
-          if (STORAGE_CHAT_ID) {
-            const stored2 = await bot.telegram.sendDocument(
-              STORAGE_CHAT_ID,
-              { source: rbuf2, filename: fileName },
-              { caption: archiveCaption, parse_mode: "HTML" }
-            );
-            await bot.telegram.copyMessage(userChatId, STORAGE_CHAT_ID, stored2.message_id, {
-              caption: userCaption,
-              parse_mode: "HTML",
-            });
-          } else {
-            await bot.telegram.sendDocument(
-              userChatId,
-              { source: rbuf2, filename: fileName },
-              { caption: userCaption, parse_mode: "HTML" }
-            );
-          }
+          await sendUserReportAuto(
+            task,
+            fieldsList,
+            g,
+            userItems.get(g.userId) || [],
+            userChatId,
+            fileName,
+            userCaption,
+            archiveCaption
+          );
         } catch (e2) {
           console.error(`retry failed (${g.userId}):`, e2.message);
         }
       } else if (!String(e.message).includes("403")) {
-        // 403 = ইউজার বট ব্লক করেছে → টেক্সট ফলব্যাক
         await dm(
           g.userId,
           `📊 <b>রেজাল্ট প্রস্তুত!</b>\n\n📋 ${esc(task.title)}\n📅 ${stamp}\n\n${totals}\n\n⚠️ ফাইল পাঠাতে সমস্যা হয়েছে — admin-এর সাথে যোগাযোগ করুন।`
-        );
+        ).catch(() => {});
       }
     }
-    await sleep(1500); // Telegram rate limit এড়াতে
+    await sleep(1500);
   }
 }
 
