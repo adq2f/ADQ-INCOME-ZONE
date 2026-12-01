@@ -169,8 +169,8 @@ export function createShop(d) {
     const rows = [];
     let note = "";
     if (bal < total) {
-      note = `\n\n🔴 ব্যালেন্স কম! আরও <b>${tk(round2(total - bal))}</b> লাগবে।`;
-      rows.push([ib("💳 Deposit", "sh_dep", "success")]);
+      note = `\n\n🔴 ব্যালেন্স কম! আরও <b>${tk(round2(total - bal))}</b> লাগবে।\n💡 Deposit করুন অথবা Task/OTP ব্যালেন্স থেকে Transfer করুন।`;
+      rows.push([ib("💳 Deposit", "sh_dep", "success"), ib("🔄 Transfer", "sh_tr", "primary")]);
     } else rows.push([ib("✅ Confirm Purchase", `sh_ok:${pid}:${qty}`, "success")]);
     rows.push(back(`sh_q:${pid}`));
     return screen(ctx,
@@ -242,14 +242,38 @@ export function createShop(d) {
   }));
 
   async function sendOrderFile(chatId, name, lines, qty, oid) {
-    try {
-      const buf = await sheet(lines);
-      await bot.telegram.sendDocument(chatId, { source: buf, filename: `${slug(name)}_${qty}pcs_${stamp()}.xlsx` },
-        { caption: `✅ <b>${esc(name)}</b> × ${qty}\n📦 অর্ডার: <code>${oid}</code>\n\n<i>ফাইলটি সংরক্ষণ করুন। হারালে 📦 My Orders থেকে আবার নামাতে পারবেন।</i>`, parse_mode: "HTML" });
-    } catch (e) {
-      console.error("sendOrderFile:", e.message);
-      await dm(chatId, "⚠️ ফাইল পাঠাতে সমস্যা হয়েছে। 🛍 Shop → 📦 My Orders থেকে আবার নামান।");
+    const fname = `${slug(name)}_${qty}pcs_${stamp()}.xlsx`;
+    const cap = `✅ <b>${esc(name)}</b> × ${qty}\n📦 অর্ডার: <code>${oid}</code>\n\n<i>ফাইলটি সংরক্ষণ করুন। হারালে 📦 My Orders থেকে আবার নামাতে পারবেন।</i>`;
+    let buf = null;
+    try { buf = await sheet(lines); }
+    catch (e) { console.error("sendOrderFile sheet:", e.message); }
+    // ১) Excel ফাইল (ক্যাপশনসহ) ২) ক্যাপশন ছাড়া — একটা কাজ না করলে পরেরটা
+    if (buf) {
+      for (const extra of [{ caption: cap, parse_mode: "HTML" }, {}]) {
+        try {
+          await bot.telegram.sendDocument(chatId, { source: buf, filename: fname }, extra);
+          return true;
+        } catch (e) {
+          console.error("sendOrderFile doc:", e.response?.description || e.description || e.message);
+        }
+      }
     }
+    // ৩) শেষ ভরসা: লেখা আকারে পাঠানো — ইউজার যেন কেনা জিনিস অবশ্যই পায়
+    try {
+      let chunk = "";
+      const flush = async () => { if (chunk) { await bot.telegram.sendMessage(chatId, `<pre>${esc(chunk)}</pre>`, { parse_mode: "HTML" }); chunk = ""; } };
+      for (const l of lines) {
+        if ((chunk + l + "\n").length > 3500) await flush();
+        chunk += l + "\n";
+      }
+      await flush();
+      await dm(chatId, `✅ <b>${esc(name)}</b> × ${qty} — ফাইল পাঠানো যায়নি, তাই ওপরে লেখা আকারে দেওয়া হলো।\n📦 অর্ডার: <code>${oid}</code>`);
+      return true;
+    } catch (e) {
+      console.error("sendOrderFile text:", e.response?.description || e.message);
+    }
+    await dm(chatId, "⚠️ ফাইল পাঠাতে সমস্যা হয়েছে। 🛍 Shop → 📦 My Orders থেকে আবার নামান।");
+    return false;
   }
 
   bot.action("sh_o", safe(async (ctx) => {
@@ -324,16 +348,18 @@ export function createShop(d) {
   /* ================================================================ */
   const feeOf = (cfg, from, to) => Number(cfg.fees?.[`${from}>${to}`]) || 0;
 
-  bot.action("sh_tr", safe(async (ctx) => {
-    await ans(ctx);
+  async function trHome(ctx) {
     const u = await needUser(ctx);
     if (!u) return;
     const cfg = await getCfg();
     if (!cfg.transferEnabled) return screen(ctx, "🔴 Transfer এখন বন্ধ আছে।", kb([back("sh_home", "⬅️ Shop")]));
     const rows = Object.keys(BAL).map((k) => [ib(`${BAL[k].name}: ${tk(u[BAL[k].field])}`, `sh_tf:${k}`, "primary")]);
     rows.push(back("sh_home", "⬅️ Shop"));
-    return screen(ctx, `${hd("🔄", "Transfer")}\nকোন ব্যালেন্স থেকে পাঠাবেন?\n📉 Minimum: <b>${tk(cfg.minTransfer)}</b>`, kb(rows));
-  }));
+    return screen(ctx,
+      `${hd("🔄", "Balance Transfer")}\nএক ব্যালেন্সের টাকা আরেক ব্যালেন্সে সরান — যেমন Task বা OTP ব্যালেন্স থেকে Shop ব্যালেন্সে নিয়ে প্রোডাক্ট কিনুন।\n\n<blockquote>💰 Task Balance — কাজ থেকে আয়\n📱 OTP Balance — OTP থেকে আয়\n🛍 Shop Balance — প্রোডাক্ট কেনার ব্যালেন্স</blockquote>\nকোন ব্যালেন্স থেকে পাঠাবেন?\n📉 Minimum: <b>${tk(cfg.minTransfer)}</b>`,
+      kb(rows));
+  }
+  bot.action("sh_tr", safe(async (ctx) => { await ans(ctx); return trHome(ctx); }));
   bot.action(/^sh_tf:(task|otp|shop)$/, safe(async (ctx) => {
     await ans(ctx);
     const from = ctx.match[1];
@@ -583,6 +609,7 @@ export function createShop(d) {
     await ctx.answerCbQuery("🟢 Approved");
     await ctx.editMessageText(`${ctx.callbackQuery.message.text}\n\n🟢 APPROVED (${tk(credit)})`).catch(() => {});
     await dm(x.userId, `✅ <b>Deposit Approved!</b>\n\n🛍 Shop Balance-এ যোগ হয়েছে: <b>${tk(credit)}</b>\nধন্যবাদ! 🎉`);
+    if (d.proof) d.proof.postDeposit(x, credit).catch((e) => console.error("proof:", e.message));
   }, "shop"));
   bot.action(/^sha_dno:(.+)$/, adminCb(async (ctx) => {
     const ref = db.collection("shop_deposits").doc(ctx.match[1]);
@@ -751,5 +778,5 @@ export function createShop(d) {
     }
   }
 
-  return { open, handleText, handleDocument, adminHome };
+  return { open, openTransfer: trHome, handleText, handleDocument, adminHome };
 }
