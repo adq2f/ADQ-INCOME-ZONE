@@ -34,19 +34,23 @@ import { createI18n, LANGS, LANG_CODES, NT } from "./i18n.js";
 import { createTools } from "./tools.js";
 import { createShop } from "./shop.js";
 import { createProof } from "./proof.js";
+import { createBinancePay } from "./binancepay.js";
 
 /* ------------------------------------------------------------------ */
 /*  KEEP-ALIVE HTTP SERVER (Render + UptimeRobot)                      */
 /* ------------------------------------------------------------------ */
 const server = http
   .createServer((req, res) => {
-    if (req.method === "POST" && String(req.url || "").split("?")[0] === "/ivas-webhook") {
+    const url = String(req.url || "").split("?")[0];
+    if (req.method === "POST" && url === "/ivas-webhook") {
+      try { return NP.handleWebhook(req, res); }
+      catch { res.writeHead(503); return res.end("starting"); }
+    }
+    if (req.method === "POST" && url === "/binancepay-webhook") {
       try {
-        return NP.handleWebhook(req, res);
-      } catch (e) {
-        res.writeHead(503);
-        return res.end("starting");
-      }
+        if (typeof BP !== "undefined" && BP?.handleWebhook) return BP.handleWebhook(req, res);
+        res.writeHead(503); return res.end("starting");
+      } catch { res.writeHead(503); return res.end("starting"); }
     }
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end("ADQ Bot is alive ✅");
@@ -144,6 +148,7 @@ const BTN = {
   number: "📱 NUMBER PANEL",
   shop: "🛍 ADQ-SHOP",
   transfer: "🔄 Balance Transfer",
+  binance: "🪙 Binance Pay",
   lang: "🌐 Language",
 };
 const ABTN = {
@@ -198,7 +203,7 @@ const buildMainMenu = (isStaff) => {
     [BTN.profile, BTN.history],
     [BTN.refer, BTN.number],
     [BTN.shop, BTN.transfer],
-    [BTN.lang],
+    [BTN.binance, BTN.lang],
   ];
   if (isStaff) rows.push([ABTN.panel]);
   return Markup.keyboard(rows.map((row) => row.map(kbBtn))).resize();
@@ -1069,6 +1074,13 @@ const NP = createNumberPanel({
   adminLabel: ABTN.otp, commitOps, dm,
 });
 
+// 🪙 Binance Pay (manual mode by default, auto mode পরে)
+const BP = createBinancePay({
+  bot, db, Markup, ib, edit, screen, esc, tk, tkd, can, adminCb, adminOnly,
+  Timestamp, hd, NT, setSession, clearSession, getSession, safe, round2,
+  userRef, getUser, needUser, dm, getWdConfig,
+});
+
 const USER_ROUTES = [
   ["start", null, cmdStart],
   ["menu", null, cmdMenu],
@@ -1082,6 +1094,7 @@ const USER_ROUTES = [
   ["number", BTN.number, (ctx) => NP.open(ctx)],
   ["shop", BTN.shop, (ctx) => SHOP.open(ctx)],
   ["transfer", BTN.transfer, (ctx) => SHOP.openTransfer(ctx)],
+  ["binance", BTN.binance, (ctx) => BP.openHub(ctx)],
   ["language", BTN.lang, cmdLanguage],
   ["wallet", null, cmdWallet],
   ["help", null, cmdHelp],
@@ -1091,6 +1104,20 @@ for (const [cmd, label, fn] of USER_ROUTES) {
   if (label) bot.hears(label, safe(fn));
 }
 bot.command("setwallet", safe(cmdSetWallet));
+
+// 🪙 Binance Pay text input (UID, deposit amount)
+bot.on("text", async (ctx, next) => {
+  try {
+    const s = await getSession(ctx.from.id);
+    if (s && BP?.handleText) {
+      const handled = await BP.handleText(ctx, s, ctx.message.text);
+      if (handled) return;
+    }
+  } catch (e) {
+    console.error("BP text hook:", e.message);
+  }
+  return next();
+});
 
 /* ------------------------------------------------------------------ */
 /*  TASK CALLBACKS (ইউজার) — শেষ হওয়া task "Closed" দেখায়              */
