@@ -2482,13 +2482,13 @@ async function renderSettings() {
     `📈 Max: <b>${c.binanceUsdt.maxUsdt} USDT</b> (≈ ${tk(c.binanceUsdt.maxUsdt * usdtRate)})\n` +
     `💱 1 USDT = ৳${money(usdtRate)}`;
   const fullText = text + binanceLine;
-  const kb = Markup.inlineKeyboard([
+    const kb = Markup.inlineKeyboard([
     [ib(c.withdrawEnabled ? "🔴 Withdraw OFF করুন" : "🟢 Withdraw ON করুন", "wd_master", c.withdrawEnabled ? "danger" : "success")],
     mb.slice(0, 2),
     mb.slice(2, 4),
     [ib(`🎁 Referral Commission বদলান (এখন ${rate}%)`, "setref_prompt", "primary")],
-    [ib("💳 Method Limits (Min/Max BDT)", "wl_home", "primary")],
-    [ib(`🪙 Binance USDT (${c.binanceUsdt.minUsdt}–${c.binanceUsdt.maxUsdt} USDT)`, "bn_usdt_set", "primary")],
+    [ib("💳 Method Limits (Min/Max)", "wl_home", "primary")],
+    [ib("🪙 Binance Wallet", "bp_admin_home", "success")],
     [ib("📱 Number Panel (OTP) Settings", "npa_set", "success")],
   ]);
   return { text: fullText, kb };
