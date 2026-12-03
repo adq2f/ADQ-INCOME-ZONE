@@ -870,23 +870,15 @@ async function getReferCommission() {
   return s.exists ? Number(s.data().commissionRate ?? 0) || 0 : 0;
 }
 
-// 🪙 USDT rate getter — TOOLS থেকে যেভাবেই পাওয়া যায়
+// 🪙 USDT rate getter — TOOLS.rate() থেকে সরাসরি
 function getUsdtRate() {
   try {
-    const cands = [TOOLS?.usdt, TOOLS?.rate];
-    for (const c of cands) {
-      if (typeof c === "function") {
-        const r = c();
-        if (typeof r === "number" && r > 0) return r;
-        if (r && typeof r.rate === "number" && r.rate > 0) return r.rate;
-      } else if (typeof c === "number" && c > 0) {
-        return c;
-      }
-    }
+    const r = TOOLS?.rate?.();
+    if (typeof r === "number" && r > 0) return r;
   } catch (e) {
     console.error("getUsdtRate error:", e.message);
   }
-  return 130;
+  return 130; // fallback
 }
 
 async function getWdConfig() {
