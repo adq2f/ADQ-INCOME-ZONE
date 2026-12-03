@@ -643,6 +643,134 @@ export function createBinancePay(d) {
   }));
 
   /* ================================================================ */
+  /*  ADMIN UI — Settings থেকে button দিয়ে সব setup                    */
+  /* ================================================================ */
+  async function bpAdminHome(ctx) {
+    const cfg = await getBpCfg();
+    const adminUid = String(cfg.receiveUid || "").trim();
+    let pendingCount = 0;
+    try {
+      const snap = await db.collection("binancepay_orders").where("status", "==", "pending").limit(50).get();
+      pendingCount = snap.size;
+    } catch {}
+
+    const mode = API_ENABLED ? "🟢 Auto (Binance Pay)" : "🔧 Manual (Admin Approve)";
+    const rows = [
+      [ib(adminUid ? `✏️ Receive UID: ${adminUid}` : "📱 Receive UID সেট করুন", "bp_admin_setuid", adminUid ? "primary" : "danger")],
+      [ib(`📥 Pending Deposits (${pendingCount})`, "bp_admin_pending", pendingCount > 0 ? "danger" : "primary")],
+      [ib("🧪 API Mode চেক", "bp_admin_test", "success")],
+      [ib("⬅️ Settings", "wl_back", "primary")],
+    ];
+
+    return screen(
+      ctx,
+      `${hd("🪙", "Binance Wallet Admin")}\n` +
+        `⚙️ Mode: <b>${mode}</b>\n` +
+        `📱 Receive UID: <code>${esc(adminUid || "সেট নেই")}</code>\n` +
+        `📥 Pending Deposits: <b>${pendingCount}</b>\n\n` +
+        (API_ENABLED
+          ? `<i>🟢 Auto mode — deposit webhook-এ balance auto add হবে।</i>`
+          : `<i>🔧 Manual mode — প্রতিটা deposit নিজে approve করতে হবে।</i>`),
+      Markup.inlineKeyboard(rows)
+    );
+  }
+
+  bot.action("bp_admin_home", adminCb(async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    return bpAdminHome(ctx);
+  }, "settings"));
+
+  bot.action("bp_admin_setuid", adminCb(async (ctx) => {
+    await ctx.answerCbQuery();
+    await setSession(ctx.from.id, { action: "bp_admin_uid" });
+    return edit(
+      ctx,
+      `${hd("📱", "Receive UID সেট")}\n\n` +
+        `আপনার Binance UID দিন (৬-২০ সংখ্যা)\n` +
+        `যেমন: <code>501234567</code>\n\n` +
+        `ইউজার এই UID-তে USDT পাঠাবে (manual mode-এ)।\n\n` +
+        `❌ বাতিল: /menu`,
+      Markup.inlineKeyboard([[ib("⬅️ Back", "bp_admin_home", "primary")]])
+    );
+  }, "settings"));
+
+  bot.action("bp_admin_pending", adminCb(async (ctx) => {
+    await ctx.answerCbQuery("⏳ লোড হচ্ছে...");
+    const snap = await db
+      .collection("binancepay_orders")
+      .where("status", "==", "pending")
+      .limit(20)
+      .get();
+
+    if (snap.empty) {
+      return edit(
+        ctx,
+        `${hd("📥", "Pending Deposits")}\n\n📭 কোনো pending deposit নেই।`,
+        Markup.inlineKeyboard([[ib("⬅️ Back", "bp_admin_home", "primary")]])
+      );
+    }
+
+    await edit(
+      ctx,
+      `${hd("📥", "Pending Deposits")}\n\nমোট <b>${snap.size}</b>টি — নিচে একটি একটি করে আসবে।`,
+      Markup.inlineKeyboard([[ib("⬅️ Back", "bp_admin_home", "primary")]])
+    );
+
+    for (const doc of snap.docs.slice(0, 10)) {
+      const o = doc.data();
+      const kb = Markup.inlineKeyboard([
+        [ib("✅ Approve", `bp_dep_ok:${doc.id}`, "success"), ib("❌ Reject", `bp_dep_no:${doc.id}`, "danger")],
+      ]);
+      await ctx.reply(
+        `${hd("💰", "Pending Deposit")}\n` +
+          `👤 ${esc(o.username)}\n🆔 User: <code>${o.userId}</code>\n` +
+          `📱 Binance UID: <code>${esc(o.binanceUid)}</code>\n\n` +
+          `💰 ৳${o.bdtAmount} ≈ ${o.usdtAmount} USDT\n` +
+          `💱 Rate: ${o.usdtRate}\n` +
+          `⚙️ Mode: ${o.mode || "manual"}\n\n` +
+          (o.mode === "auto"
+            ? `<i>Auto order — webhook এলে balance auto add হবে।</i>`
+            : `<i>Binance-এ পেমেন্ট চেক করে approve করুন।</i>`),
+        { parse_mode: "HTML", reply_markup: kb.reply_markup }
+      );
+    }
+  }, "settings"));
+
+  bot.action("bp_admin_test", adminCb(async (ctx) => {
+    await ctx.answerCbQuery();
+    const backKb = Markup.inlineKeyboard([[ib("⬅️ Back", "bp_admin_home", "primary")]]);
+
+    if (!API_ENABLED) {
+      return edit(
+        ctx,
+        `${hd("🧪", "API Mode")}\n\n` +
+          `🔧 <b>MANUAL mode</b>\n\n` +
+          `Render → Environment:\n` +
+          `• BINANCE_PAY_API_KEY = false\n` +
+          `• BINANCE_PAY_SECRET_KEY = false\n` +
+          `• BINANCE_PAY_MERCHANT_ID = false\n\n` +
+          `আসল key দিলে auto mode চালু হবে।`,
+        backKb
+      );
+    }
+
+    try {
+      await bpQueryOrder("TEST0000000000");
+      return edit(ctx, `${hd("🧪", "API Mode")}\n\n✅ <b>AUTO mode</b> — API response OK`, backKb);
+    } catch (e) {
+      const m = String(e.message || "");
+      if (/ORDER_NOT_FOUND|order not found|does not exist/i.test(m)) {
+        return edit(
+          ctx,
+          `${hd("🧪", "API Mode")}\n\n✅ <b>AUTO mode</b> — API ready\n(test order absent — স্বাভাবিক)`,
+          backKb
+        );
+      }
+      return edit(ctx, `${hd("🧪", "API Mode")}\n\n❌ AUTO mode API error:\n${esc(m)}`, backKb);
+    }
+  }, "settings"));
+
+  /* ================================================================ */
   /*  ADMIN: Set receive UID, pending deposits, test                   */
   /* ================================================================ */
   bot.command(
@@ -922,6 +1050,30 @@ export function createBinancePay(d) {
   /* ================================================================ */
   async function handleText(ctx, s, text) {
     if (!s || !s.action) return false;
+
+    // 🪙 Admin: receive UID সেট
+    if (s.action === "bp_admin_uid") {
+      if (!(await can(ctx.from.id, "settings"))) {
+        await clearSession(ctx.from.id);
+        return true;
+      }
+      const uid = String(text).replace(/[^\d]/g, "");
+      if (uid.length < 6 || uid.length > 20) {
+        await ctx.reply("⚠️ সঠিক Binance UID দিন (৬-২০ সংখ্যা)।");
+        return true;
+      }
+      await setBpCfg({ receiveUid: uid });
+      await clearSession(ctx.from.id);
+      await ctx.reply(
+        `🟢 Admin receive UID সেট: <code>${uid}</code>\n\n` +
+          `এখন ইউজাররা এই UID-তে deposit করতে পারবে।`,
+        {
+          parse_mode: "HTML",
+          reply_markup: Markup.inlineKeyboard([[ib("⬅️ Binance Wallet", "bp_admin_home", "primary")]]).reply_markup,
+        }
+      );
+      return true;
+    }
 
     if (s.action === "bp_uid") {
       const uid = String(text).replace(/[^\d]/g, "");
