@@ -870,11 +870,31 @@ async function getReferCommission() {
   return s.exists ? Number(s.data().commissionRate ?? 0) || 0 : 0;
 }
 
+// 🪙 USDT rate getter — TOOLS থেকে যেভাবেই পাওয়া যায়
+function getUsdtRate() {
+  try {
+    const cands = [TOOLS?.usdt, TOOLS?.rate];
+    for (const c of cands) {
+      if (typeof c === "function") {
+        const r = c();
+        if (typeof r === "number" && r > 0) return r;
+        if (r && typeof r.rate === "number" && r.rate > 0) return r.rate;
+      } else if (typeof c === "number" && c > 0) {
+        return c;
+      }
+    }
+  } catch (e) {
+    console.error("getUsdtRate error:", e.message);
+  }
+  return 130;
+}
+
 async function getWdConfig() {
-  const [s, pm, lm] = await Promise.all([
+  const [s, pm, lm, bc] = await Promise.all([
     db.collection("settings").doc("withdraw_config").get(),
     db.collection("settings").doc("payment_methods").get(),
     db.collection("settings").doc("withdraw_limits").get(),
+    db.collection("settings").doc("binance_config").get(),
   ]);
   const d = s.exists ? s.data() : {};
   const methods = { bkash: true, nagad: true, rocket: true, binance: true, ...(pm.exists ? pm.data() : {}) };
@@ -887,6 +907,18 @@ async function getWdConfig() {
     const mn = Number(lim[m]?.min), mx = Number(lim[m]?.max);
     limits[m] = { min: mn > 0 ? mn : gmin, max: mx > 0 ? mx : gmax };
   }
+  // 🪙 Binance USDT config (settings/binance_config)
+  const bd = bc.exists ? bc.data() : {};
+  const binanceUsdt = {
+    minUsdt: Number(bd.minUsdt ?? 10),
+    maxUsdt: Number(bd.maxUsdt ?? 1000),
+  };
+  const usdtRate = getUsdtRate();
+  // binance-এর min/max BDT = USDT × rate (auto-computed, admin BDT সেট করে না)
+  limits.binance = {
+    min: Math.round(binanceUsdt.minUsdt * usdtRate),
+    max: Math.round(binanceUsdt.maxUsdt * usdtRate),
+  };
   return {
     minWithdraw: Number(d.minWithdraw ?? 100),
     maxWithdraw: Number(d.maxWithdraw ?? 50000),
@@ -895,6 +927,8 @@ async function getWdConfig() {
     withdrawEnabled: masterOn && anyMethod,
     methods,
     limits,
+    binanceUsdt,
+    usdtRate,
   };
 }
 
@@ -1312,8 +1346,23 @@ async function submitFile(ctx, session) {
 /* ------------------------------------------------------------------ */
 /*  WITHDRAW CALLBACKS (Task Balance)                                  */
 /* ------------------------------------------------------------------ */
-const wdAmountText = (method, account, cfg, bal) =>
-  `${hd("💳", METHODS[method])}\n📱 <code>${esc(account)}</code>\n\n💰 Balance: <b>${tk(bal)}</b>\n📉 Min: ${tk(cfg.limits[method].min)}  📈 Max: ${tk(cfg.limits[method].max)}\n\nকত টাকা তুলবেন? (শুধু সংখ্যা):`;
+const wdAmountText = (method, account, cfg, bal) => {
+  if (method === "binance") {
+    const r = cfg.usdtRate || getUsdtRate();
+    const minU = cfg.binanceUsdt.minUsdt;
+    const maxU = cfg.binanceUsdt.maxUsdt;
+    const minBdt = Math.round(minU * r);
+    const maxBdt = Math.round(maxU * r);
+    return `${hd("💳", "Binance (USDT)")}\n📱 <code>${esc(account)}</code>\n\n` +
+      `💰 Balance: <b>${tk(bal)}</b>\n` +
+      `💱 Rate: <b>1 USDT = ৳${money(r)}</b>\n\n` +
+      `📉 Min: <b>${minU} USDT</b> (≈ ${tk(minBdt)})\n` +
+      `📈 Max: <b>${maxU} USDT</b> (≈ ${tk(maxBdt)})\n\n` +
+      `কত <b>৳ BDT</b> তুলবেন? (শুধু সংখ্যা)\n` +
+      `<i>💡 ৳${money(minBdt)} লিখলে ≈ ${minU} USDT — minimum</i>`;
+  }
+  return `${hd("💳", METHODS[method])}\n📱 <code>${esc(account)}</code>\n\n💰 Balance: <b>${tk(bal)}</b>\n📉 Min: ${tk(cfg.limits[method].min)}  📈 Max: ${tk(cfg.limits[method].max)}\n\nকত টাকা তুলবেন? (শুধু সংখ্যা):`;
+};
 const wdAmountKb = (method) =>
   Markup.inlineKeyboard([[ib("✏️ নম্বর বদলান", `wd_chg:${method}`), ib("Cancel", "wd_no", "danger")]]);
 
@@ -1327,6 +1376,13 @@ bot.action(
     if (!cfg.withdrawEnabled) return ctx.answerCbQuery("🔴 এখন withdraw বন্ধ।", { show_alert: true });
     if (cfg.methods[method] === false) return ctx.answerCbQuery("🔴 এই method এখন বন্ধ।", { show_alert: true });
     if ((Number(u.balance) || 0) < cfg.limits[method].min) {
+      if (method === "binance") {
+        const r = cfg.usdtRate || getUsdtRate();
+        return ctx.answerCbQuery(
+          `🔴 Binance Minimum: ${cfg.binanceUsdt.minUsdt} USDT (≈ ${tk(cfg.limits.binance.min)})\nআপনার আছে: ${tk(u.balance)}`,
+          { show_alert: true }
+        );
+      }
       return ctx.answerCbQuery(`🔴 ${METHODS[method]}-এ Minimum ${tk(cfg.limits[method].min)} লাগবে। আছে ${tk(u.balance)}।`, { show_alert: true });
     }
     await ctx.answerCbQuery();
@@ -1359,11 +1415,41 @@ bot.action(
       return ctx.answerCbQuery("⚠️ সেশন শেষ। আবার /withdraw দিন।", { show_alert: true });
     }
     await ctx.answerCbQuery();
-    await clearSession(ctx.from.id);
     const { amount, method, account } = s;
     const cfg = await getWdConfig();
     if (!cfg.withdrawEnabled) return edit(ctx, "🔴 এখন withdraw বন্ধ।");
     if (cfg.methods[method] === false) return edit(ctx, "🔴 এই method দিয়ে এখন withdraw বন্ধ।");
+
+    // 🪙 Binance USDT validation
+    let usdtAmount = null;
+    if (method === "binance") {
+      const r = cfg.usdtRate || getUsdtRate();
+      usdtAmount = amount / r;
+      const minU = cfg.binanceUsdt.minUsdt;
+      const maxU = cfg.binanceUsdt.maxUsdt;
+      if (usdtAmount < minU) {
+        return edit(
+          ctx,
+          `🔴 <b>Minimum ${minU} USDT</b> লাগবে।\n\n` +
+          `আপনি দিয়েছেন ৳${money(amount)} ≈ <b>${usdtAmount.toFixed(2)} USDT</b>\n` +
+          `Min ${minU} USDT = ৳${money(minU * r)}\n\n` +
+          `আবার /withdraw দিন।`,
+          Markup.inlineKeyboard([[ib("⬅️ Back", "wd_no", "danger")]])
+        );
+      }
+      if (usdtAmount > maxU) {
+        return edit(
+          ctx,
+          `🔴 <b>Maximum ${maxU} USDT</b> পারবেন।\n\n` +
+          `আপনি দিয়েছেন ৳${money(amount)} ≈ <b>${usdtAmount.toFixed(2)} USDT</b>\n` +
+          `Max ${maxU} USDT = ৳${money(maxU * r)}\n\n` +
+          `আবার /withdraw দিন।`,
+          Markup.inlineKeyboard([[ib("⬅️ Back", "wd_no", "danger")]])
+        );
+      }
+    }
+
+    await clearSession(ctx.from.id);
     const uref = userRef(ctx.from.id);
     const wref = db.collection("withdrawals").doc(`${ctx.from.id}_${Date.now()}`);
     try {
@@ -1373,7 +1459,7 @@ bot.action(
         const u = snap.data();
         if ((Number(u.balance) || 0) < amount) throw new Error("LOW_BALANCE");
         tx.update(uref, { balance: round2((Number(u.balance) || 0) - amount) });
-        tx.set(wref, {
+        const wdDoc = {
           userId: String(ctx.from.id),
           username: u.username,
           email: u.email || "",
@@ -1385,16 +1471,25 @@ bot.action(
           status: "pending",
           requestedAt: Timestamp.now(),
           source: "telegram",
-        });
+        };
+        // 🪙 Binance-এ USDT amount ও rate সেভ (admin দেখতে পারবে)
+        if (method === "binance" && usdtAmount !== null) {
+          wdDoc.usdtAmount = Math.round(usdtAmount * 100) / 100;
+          wdDoc.usdtRate = cfg.usdtRate || getUsdtRate();
+        }
+        tx.set(wref, wdDoc);
       });
     } catch (e) {
       if (e.message === "LOW_BALANCE") return edit(ctx, "🔴 যথেষ্ট balance নেই।");
       throw e;
     }
-    return edit(
-      ctx,
-      `${hd("✅", "Withdraw Submitted")}\n💰 ${tk(amount)}\n💳 ${method.toUpperCase()}\n📱 <code>${esc(account)}</code>\n\n🟡 Admin approve করার অপেক্ষায়।`
-    );
+
+    let msg = `${hd("✅", "Withdraw Submitted")}\n💰 ${tk(amount)}\n`;
+    if (method === "binance" && usdtAmount !== null) {
+      msg += `🪙 <b>${usdtAmount.toFixed(2)} USDT</b> (1 USDT = ৳${money(cfg.usdtRate || getUsdtRate())})\n`;
+    }
+    msg += `💳 ${method.toUpperCase()}\n📱 <code>${esc(account)}</code>\n\n🟡 Admin approve করার অপেক্ষায়।`;
+    return edit(ctx, msg);
   })
 );
 
@@ -2361,15 +2456,23 @@ async function renderSettings() {
     `<i>নিচের বাটনে চাপলেই ON/OFF হবে। সব method OFF করলে withdraw নিজে থেকেই বন্ধ হয়ে যায়। (Task ও OTP — দুই Withdraw-এই প্রযোজ্য)</i>\n\n` +
     `<i>Min/Max বদলাতে:</i>\n/setcfg minWithdraw 100\n/setcfg maxWithdraw 50000`;
   const mb = Object.keys(METHODS).map((m) => ib(`${NT}${mOn(m) ? "✅" : "❌"} ${METHODS[m]}`, `pm_tog:${m}`, mOn(m) ? "success" : "danger"));
+  const usdtRate = c.usdtRate || getUsdtRate();
+  const binanceLine =
+    `\n\n🪙 <b>Binance USDT:</b>\n` +
+    `📉 Min: <b>${c.binanceUsdt.minUsdt} USDT</b> (≈ ${tk(c.binanceUsdt.minUsdt * usdtRate)})\n` +
+    `📈 Max: <b>${c.binanceUsdt.maxUsdt} USDT</b> (≈ ${tk(c.binanceUsdt.maxUsdt * usdtRate)})\n` +
+    `💱 1 USDT = ৳${money(usdtRate)}`;
+  const fullText = text + binanceLine;
   const kb = Markup.inlineKeyboard([
     [ib(c.withdrawEnabled ? "🔴 Withdraw OFF করুন" : "🟢 Withdraw ON করুন", "wd_master", c.withdrawEnabled ? "danger" : "success")],
     mb.slice(0, 2),
     mb.slice(2, 4),
     [ib(`🎁 Referral Commission বদলান (এখন ${rate}%)`, "setref_prompt", "primary")],
-    [ib("💳 Method Limits (Min/Max)", "wl_home", "primary")],
+    [ib("💳 Method Limits (Min/Max BDT)", "wl_home", "primary")],
+    [ib(`🪙 Binance USDT (${c.binanceUsdt.minUsdt}–${c.binanceUsdt.maxUsdt} USDT)`, "bn_usdt_set", "primary")],
     [ib("📱 Number Panel (OTP) Settings", "npa_set", "success")],
   ]);
-  return { text, kb };
+  return { text: fullText, kb };
 }
 
 hubHears(
@@ -2455,13 +2558,65 @@ bot.command(
   }, "settings")
 );
 
+// 🪙 Binance USDT min/max সেট (BDT-র বদলে সরাসরি USDT-তে)
+bot.command(
+  "setbinance",
+  adminOnly(async (ctx) => {
+    const parts = ctx.message.text.trim().split(/\s+/);
+    const minU = parseFloat(parts[1]);
+    const maxU = parseFloat(parts[2]);
+    if (isNaN(minU) || minU <= 0 || isNaN(maxU) || maxU <= minU) {
+      return ctx.reply(
+        "⚠️ ব্যবহার: /setbinance <min_usdt> <max_usdt>\nযেমন: /setbinance 10 1000",
+        { parse_mode: "HTML" }
+      );
+    }
+    await db.collection("settings").doc("binance_config").set({ minUsdt: minU, maxUsdt: maxU }, { merge: true });
+    const r = getUsdtRate();
+    return ctx.reply(
+      `🟢 Binance USDT Limits সেট হয়েছে:\n\n` +
+      `📉 Min: <b>${minU} USDT</b> (≈ ${tk(minU * r)})\n` +
+      `📈 Max: <b>${maxU} USDT</b> (≈ ${tk(maxU * r)})\n` +
+      `💱 Rate: 1 USDT = ৳${money(r)}`,
+      { parse_mode: "HTML" }
+    );
+  }, "settings")
+);
+
+// 🪙 Binance USDT settings screen (button থেকে)
+bot.action(
+  "bn_usdt_set",
+  adminCb(async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const c = await getWdConfig();
+    const r = c.usdtRate || getUsdtRate();
+    return edit(
+      ctx,
+      `${hd("🪙", "Binance USDT Limits")}\n\n` +
+      `📉 Min: <b>${c.binanceUsdt.minUsdt} USDT</b> (≈ ${tk(c.binanceUsdt.minUsdt * r)})\n` +
+      `📈 Max: <b>${c.binanceUsdt.maxUsdt} USDT</b> (≈ ${tk(c.binanceUsdt.maxUsdt * r)})\n` +
+      `💱 Rate: 1 USDT = ৳${money(r)}\n\n` +
+      `নতুন Min/Max সেট করতে কমান্ড দিন:\n` +
+      `<code>/setbinance ${c.binanceUsdt.minUsdt} ${c.binanceUsdt.maxUsdt}</code>\n\n` +
+      `<i>💡 উদাহরণ: /setbinance 10 1000</i>`,
+      Markup.inlineKeyboard([[ib("⬅️ Settings", "wl_back", "primary")]])
+    );
+  }, "settings")
+);
+
 /* ---- 💳 Method Limits (প্রতিটি পেমেন্ট method-এর Min/Max withdraw) ---- */
 async function limitsScreen(ctx) {
   const c = await getWdConfig();
-  const rows = Object.keys(METHODS).map((m) => [ib(`${METHODS[m]}: ${tk(c.limits[m].min)} – ${tk(c.limits[m].max)}`, `wl_e:${m}`, "primary")]);
+  const usdtRate = c.usdtRate || getUsdtRate();
+  const bdtMethods = Object.keys(METHODS).filter((m) => m !== "binance");
+  const rows = bdtMethods.map((m) => [ib(`${METHODS[m]}: ${tk(c.limits[m].min)} – ${tk(c.limits[m].max)}`, `wl_e:${m}`, "primary")]);
+  rows.push([ib(`🪙 Binance USDT: ${c.binanceUsdt.minUsdt} – ${c.binanceUsdt.maxUsdt} USDT`, "bn_usdt_set", "success")]);
   rows.push([ib("⬅️ Settings", "wl_back", "primary")]);
   return screen(ctx,
-    `${hd("💳", "Method Limits")}\nপ্রতিটি method-এর <b>Minimum ও Maximum</b> withdraw আলাদা করে সেট করুন। বাটনে চাপুন:\n\n<i>Task ও OTP — দুই Withdraw-এই প্রযোজ্য (OTP-এর নিজস্ব Min বেশি হলে সেটাই ধরা হয়)।</i>`,
+    `${hd("💳", "Method Limits")}\n\n` +
+    `<b>BDT Methods</b> — বাটনে চাপুন\n` +
+    `<b>Binance</b> — USDT-তে সেট (আলাদা স্ক্রিনে)\n\n` +
+    `<i>💱 1 USDT = ৳${money(usdtRate)}</i>`,
     Markup.inlineKeyboard(rows));
 }
 bot.action("wl_home", adminCb(async (ctx) => { await ctx.answerCbQuery(); return limitsScreen(ctx); }, "settings"));
