@@ -30,7 +30,7 @@ import ExcelJS from "exceljs";
 import axios from "axios";
 import FormData from "form-data";
 import { createNumberPanel } from "./number_panel.js";
-import { createI18n, LANGS, LANG_CODES, NT } from "./i18n.js";
+import { createI18n, LANGS, LANG_CODES, NT, langKb, langPickerText } from "./i18n.js";
 import { createTools } from "./tools.js";
 import { createShop } from "./shop.js";
 import { createProof } from "./proof.js";
@@ -203,7 +203,7 @@ const buildMainMenu = (isStaff) => {
     [BTN.profile, BTN.history],
     [BTN.refer, BTN.number],
     [BTN.shop, BTN.transfer],
-    [BTN.binance, BTN.lang],
+    [BTN.lang],
   ];
   if (isStaff) rows.push([ABTN.panel]);
   return Markup.keyboard(rows.map((row) => row.map(kbBtn))).resize();
@@ -651,16 +651,12 @@ function rowKeyOf(task, item, cells) {
 /* ------------------------------------------------------------------ */
 /*  🌐 LANGUAGE                                                        */
 /* ------------------------------------------------------------------ */
-const I18N = createI18n({ db, labels: ALL_LABELS, langLabel: BTN.lang });
+const I18N = createI18n({ db, labels: ALL_LABELS });
 
-function langKb() {
-  const btns = LANGS.map(([code, flag, name]) => ib(`${NT}${flag} ${name}`, `lang:${code}`, code === "bn" || code === "en" ? "success" : "primary"));
-  const rows = [];
-  for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
-  return Markup.inlineKeyboard(rows);
-}
-const sendLangPicker = (ctx) =>
-  ctx.reply(`${NT}🌐 <b>Choose your language · ভাষা বেছে নিন</b>\n\n<i>Menu, buttons & messages will change to your language.</i>`, kbx(langKb()));
+const sendLangPicker = async (ctx) => {
+  const current = await I18N.getLang(ctx.from.id);
+  return ctx.reply(langPickerText(current), kbx(langKb(current)));
+};
 
 async function cmdLanguage(ctx) {
   if (!(await needUser(ctx))) return;
@@ -1094,7 +1090,7 @@ const USER_ROUTES = [
   ["number", BTN.number, (ctx) => NP.open(ctx)],
   ["shop", BTN.shop, (ctx) => SHOP.open(ctx)],
   ["transfer", BTN.transfer, (ctx) => SHOP.openTransfer(ctx)],
-  ["binance", BTN.binance, (ctx) => BP.openHub(ctx)],
+  ["binance", null, (ctx) => BP.openDeposit(ctx)],
   ["language", BTN.lang, cmdLanguage],
   ["wallet", null, cmdWallet],
   ["help", null, cmdHelp],
@@ -1406,6 +1402,10 @@ bot.action(
     }
     await ctx.answerCbQuery();
     const account = u.wallets?.[method]?.number;
+    // 🪙 Binance — UID না থাকলে setup flow
+    if (method === "binance" && !account) {
+      return BP.openWithdrawSetup(ctx);
+    }
     if (account) {
       await setSession(ctx.from.id, { action: "wd_amount", method, account });
       return edit(ctx, wdAmountText(method, account, cfg, Number(u.balance) || 0), wdAmountKb(method));
