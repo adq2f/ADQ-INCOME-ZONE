@@ -1,336 +1,327 @@
 /*
  ============================================================================
-  i18n.js — ভাষা সিস্টেম (বট-এর কোনো মেসেজ আলাদা করে অনুবাদ করতে হয় না)
-  কীভাবে কাজ করে:
-   • বট থেকে যাওয়া প্রতিটা মেসেজ/বাটন Telegram-এ যাওয়ার আগে ধরা হয়
-   • ইউজার যে ভাষা বেছেছে সেই ভাষায় অনুবাদ হয় (মেনু বাটন + inline বাটন + মেসেজ)
-   • অনুবাদ Firestore-এ cache থাকে (i18n_cache) — একই লাইন দ্বিতীয়বার আর অনুবাদ লাগে না
-   • OTP মেসেজ (NEW OTP RECEIVED) আর নাম্বার/OTP/কোড অনুবাদ হয় না — আগের মতোই থাকে
-   • ইউজার reply-keyboard-এর অনুবাদ করা বাটন চাপলেও বট আসল বাটন হিসেবে চেনে
-  Environment (ঐচ্ছিক): GOOGLE_TRANSLATE_KEY = Google Cloud Translation API key
-   (না দিলে ফ্রি public endpoint ব্যবহার হয় — কাজ করে, তবে সীমা/বন্ধ হওয়ার ঝুঁকি আছে)
+  i18n.js — 🌐 Complete Language System (NO API required)
+  All translations in-file. 15+ languages. Easy to extend.
  ============================================================================
 */
-import axios from "axios";
-import crypto from "crypto";
-import { AsyncLocalStorage } from "async_hooks";
-import { Telegram } from "telegraf";
+export const NT = ""; // No translation icon needed
 
-export const NT = "\u2060"; // no-translate marker (Telegram-এ যাওয়ার আগে মুছে যায়)
-
-// [code, flag, নিজের ভাষায় নাম, MT code]
+// ═══════════════════════════════════════════════════════════
+// LANGUAGE LIST
+// ═══════════════════════════════════════════════════════════
 export const LANGS = [
-  ["bn", "🇧🇩", "বাংলা", "bn"],
-  ["en", "🇬🇧", "English", "en"],
-  ["hi", "🇮🇳", "हिन्दी", "hi"],
-  ["ur", "🇵🇰", "اردو", "ur"],
-  ["ar", "🇸🇦", "العربية", "ar"],
-  ["id", "🇮🇩", "Indonesia", "id"],
-  ["ms", "🇲🇾", "Melayu", "ms"],
-  ["tr", "🇹🇷", "Türkçe", "tr"],
-  ["ru", "🇷🇺", "Русский", "ru"],
-  ["es", "🇪🇸", "Español", "es"],
-  ["fr", "🇫🇷", "Français", "fr"],
-  ["pt", "🇧🇷", "Português", "pt"],
-  ["ne", "🇳🇵", "नेपाली", "ne"],
-  ["vi", "🇻🇳", "Tiếng Việt", "vi"],
-  ["zh", "🇨🇳", "中文", "zh-CN"],
-  ["fa", "🇮🇷", "فارسی", "fa"],
+  ["en", "🇬🇧", "English"],
+  ["bn", "🇧🇩", "বাংলা"],
+  ["hi", "🇮🇳", "हिन्दी"],
+  ["ur", "🇵🇰", "اردو"],
+  ["ar", "🇸🇦", "العربية"],
+  ["id", "🇮🇩", "Bahasa Indonesia"],
+  ["ms", "🇲🇾", "Bahasa Melayu"],
+  ["tr", "🇹🇷", "Türkçe"],
+  ["ru", "🇷🇺", "Русский"],
+  ["es", "🇪🇸", "Español"],
+  ["fr", "🇫🇷", "Français"],
+  ["de", "🇩🇪", "Deutsch"],
+  ["pt", "🇧🇷", "Português"],
+  ["vi", "🇻🇳", "Tiếng Việt"],
+  ["th", "🇹🇭", "ภาษาไทย"],
+  ["zh", "🇨🇳", "中文"],
+  ["ja", "🇯🇵", "日本語"],
+  ["ko", "🇰🇷", "한국어"],
 ];
-export const LANG_CODES = new Set(LANGS.map((l) => l[0]));
-const MT_CODE = Object.fromEntries(LANGS.map((l) => [l[0], l[3]]));
+export const LANG_CODES = new Set(LANGS.map(([c]) => c));
 
-const GT_KEY = (process.env.GOOGLE_TRANSLATE_KEY || "").trim();
-const BN = /[\u0980-\u09FF]/;
-const LOWER_WORD = /\p{Ll}{3,}/u;
-const NUM = /[0-9\u09E6-\u09EF]+(?:[.,][0-9\u09E6-\u09EF]+)?/g;
-const dec = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
-const enc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// ═══════════════════════════════════════════════════════════
+// ALL UI STRINGS (keys = English; values = per-language)
+// ═══════════════════════════════════════════════════════════
+// Button labels — must match BTN/ABTN in bot.js EXACTLY
+const T = {
+  // ─── User Menu ───
+  "📋 Task Submit": {
+    en: "📋 Task Submit", bn: "📋 টাস্ক সাবমিট", hi: "📋 टास्क सबमिट", ur: "📋 ٹاسک جمع کریں",
+    ar: "📋 إرسال المهمة", id: "📋 Kirim Tugas", ms: "📋 Hantar Tugasan", tr: "📋 Görev Gönder",
+    ru: "📋 Отправить задание", es: "📋 Enviar tarea", fr: "📋 Soumettre tâche", de: "📋 Aufgabe einreichen",
+    pt: "📋 Enviar tarefa", vi: "📋 Gửi nhiệm vụ", th: "📋 ส่งงาน", zh: "📋 提交任务",
+    ja: "📋 タスク提出", ko: "📋 작업 제출",
+  },
+  "💰 Balance": {
+    en: "💰 Balance", bn: "💰 ব্যালেন্স", hi: "💰 बैलेंस", ur: "💰 بیلنس",
+    ar: "💰 الرصيد", id: "💰 Saldo", ms: "💰 Baki", tr: "💰 Bakiye",
+    ru: "💰 Баланс", es: "💰 Saldo", fr: "💰 Solde", de: "💰 Guthaben",
+    pt: "💰 Saldo", vi: "💰 Số dư", th: "💰 ยอดเงิน", zh: "💰 余额",
+    ja: "💰 残高", ko: "💰 잔액",
+  },
+  "💸 Withdraw": {
+    en: "💸 Withdraw", bn: "💸 উইথড্র", hi: "💸 निकासी", ur: "💸 نکلوائیں",
+    ar: "💸 سحب", id: "💸 Tarik", ms: "💸 Pengeluaran", tr: "💸 Para Çek",
+    ru: "💸 Вывод", es: "💸 Retirar", fr: "💸 Retirer", de: "💸 Abheben",
+    pt: "💸 Sacar", vi: "💸 Rút tiền", th: "💰 ถอนเงิน", zh: "💸 提现",
+    ja: "💸 引き出し", ko: "💸 출금",
+  },
+  "🏆 Leaderboard": {
+    en: "🏆 Leaderboard", bn: "🏆 লিডারবোর্ড", hi: "🏆 लीडरबोर्ड", ur: "🏆 لیڈر بورڈ",
+    ar: "🏆 لوحة الصدارة", id: "🏆 Peringkat", ms: "🏆 Papan Pendahulu", tr: "🏆 Liderlik Tablosu",
+    ru: "🏆 Рейтинг", es: "🏆 Clasificación", fr: "🏆 Classement", de: "🏆 Rangliste",
+    pt: "🏆 Classificação", vi: "🏆 Bảng xếp hạng", th: "🏆 ผู้นำ", zh: "🏆 排行榜",
+    ja: "🏆 リーダーボード", ko: "🏆 리더보드",
+  },
+  "👤 Profile": {
+    en: "👤 Profile", bn: "👤 প্রোফাইল", hi: "👤 प्रोफ़ाइल", ur: "👤 پروفائل",
+    ar: "👤 الملف الشخصي", id: "👤 Profil", ms: "👤 Profil", tr: "👤 Profil",
+    ru: "👤 Профиль", es: "👤 Perfil", fr: "👤 Profil", de: "👤 Profil",
+    pt: "👤 Perfil", vi: "👤 Hồ sơ", th: "👤 โปรไฟล์", zh: "👤 资料",
+    ja: "👤 プロフィール", ko: "👤 프로필",
+  },
+  "📜 History": {
+    en: "📜 History", bn: "📜 হিস্টোরি", hi: "📜 इतिहास", ur: "📜 تاریخ",
+    ar: "📜 السجل", id: "📜 Riwayat", ms: "📜 Sejarah", tr: "📜 Geçmiş",
+    ru: "📜 История", es: "📜 Historial", fr: "📜 Historique", de: "📜 Verlauf",
+    pt: "📜 Histórico", vi: "📜 Lịch sử", th: "📜 ประวัติ", zh: "📜 历史",
+    ja: "📜 履歴", ko: "📜 기록",
+  },
+  "🎁 Refer": {
+    en: "🎁 Refer", bn: "🎁 রেফার", hi: "🎁 रेफर", ur: "🎁 حوالہ",
+    ar: "🎁 إحالة", id: "🎁 Referal", ms: "🎁 Rujukan", tr: "🎁 Davet",
+    ru: "🎁 Реферал", es: "🎁 Referir", fr: "🎁 Parrainer", de: "🎁 Empfehlen",
+    pt: "🎁 Indicar", vi: "🎁 Giới thiệu", th: "🎁 แนะนำ", zh: "🎁 推荐",
+    ja: "🎁 紹介", ko: "🎁 추천",
+  },
+  "📱 NUMBER PANEL": {
+    en: "📱 NUMBER PANEL", bn: "📱 নাম্বার প্যানেল", hi: "📱 नंबर पैनल", ur: "📱 نمبر پینل",
+    ar: "📱 لوحة الأرقام", id: "📱 Panel Nomor", ms: "📱 Panel Nombor", tr: "📱 Numara Paneli",
+    ru: "📱 Панель номеров", es: "📱 Panel de números", fr: "📱 Panneau numéros", de: "📱 Nummernpanel",
+    pt: "📱 Painel de números", vi: "📱 Bảng số", th: "📱 แผงหมายเลข", zh: "📱 号码面板",
+    ja: "📱 番号パネル", ko: "📱 번호 패널",
+  },
+  "🛍 ADQ-SHOP": {
+    en: "🛍 ADQ-SHOP", bn: "🛍 ADQ-শপ", hi: "🛍 ADQ-शॉप", ur: "🛍 ADQ-شاپ",
+    ar: "🛍 متجر ADQ", id: "🛍 ADQ-SHOP", ms: "🛍 ADQ-SHOP", tr: "🛍 ADQ-SHOP",
+    ru: "🛍 ADQ-МАГАЗИН", es: "🛍 ADQ-TIENDA", fr: "🛍 ADQ-BOUTIQUE", de: "🛍 ADQ-SHOP",
+    pt: "🛍 ADQ-LOJA", vi: "🛍 ADQ-SHOP", th: "🛍 ADQ-SHOP", zh: "🛍 ADQ-商店",
+    ja: "🛍 ADQ-ショップ", ko: "🛍 ADQ-샵",
+  },
+  "🔄 Balance Transfer": {
+    en: "🔄 Balance Transfer", bn: "🔄 ব্যালেন্স ট্রান্সফার", hi: "🔄 बैलेंस ट्रांसफर", ur: "🔄 بیلنس ٹرانسفر",
+    ar: "🔄 تحويل الرصيد", id: "🔄 Transfer Saldo", ms: "🔄 Pindahan Baki", tr: "🔄 Bakiye Transferi",
+    ru: "🔄 Перевод баланса", es: "🔄 Transferencia", fr: "🔄 Transfert", de: "🔄 Guthaben übertragen",
+    pt: "🔄 Transferência", vi: "🔄 Chuyển số dư", th: "🔄 โอนยอด", zh: "🔄 余额转账",
+    ja: "🔄 残高振替", ko: "🔄 잔액 이체",
+  },
+  "🌐 Language": {
+    en: "🌐 Language", bn: "🌐 ভাষা", hi: "🌐 भाषा", ur: "🌐 زبان",
+    ar: "🌐 اللغة", id: "🌐 Bahasa", ms: "🌐 Bahasa", tr: "🌐 Dil",
+    ru: "🌐 Язык", es: "🌐 Idioma", fr: "🌐 Langue", de: "🌐 Sprache",
+    pt: "🌐 Idioma", vi: "🌐 Ngôn ngữ", th: "🌐 ภาษา", zh: "🌐 语言",
+    ja: "🌐 言語", ko: "🌐 언어",
+  },
+  // ─── Admin Menu ───
+  "📊 Stats": {
+    en: "📊 Stats", bn: "📊 স্ট্যাটস", hi: "📊 आंकड़े", ur: "📊 اعداد و شمار",
+    ar: "📊 إحصائيات", id: "📊 Statistik", ms: "📊 Statistik", tr: "📊 İstatistik",
+    ru: "📊 Статистика", es: "📊 Estadísticas", fr: "📊 Statistiques", de: "📊 Statistiken",
+    pt: "📊 Estatísticas", vi: "📊 Thống kê", th: "📊 สถิติ", zh: "📊 统计",
+    ja: "📊 統計", ko: "📊 통계",
+  },
+  "👥 Users": {
+    en: "👥 Users", bn: "👥 ইউজার", hi: "👥 उपयोगकर्ता", ur: "👥 صارفین",
+    ar: "👥 المستخدمون", id: "👥 Pengguna", ms: "👥 Pengguna", tr: "👥 Kullanıcılar",
+    ru: "👥 Пользователи", es: "👥 Usuarios", fr: "👥 Utilisateurs", de: "👥 Benutzer",
+    pt: "👥 Usuários", vi: "👥 Người dùng", th: "👥 ผู้ใช้", zh: "👥 用户",
+    ja: "👥 ユーザー", ko: "👥 사용자",
+  },
+  "📥 All Files": {
+    en: "📥 All Files", bn: "📥 সব ফাইল", hi: "📥 सभी फाइलें", ur: "📥 تمام فائلیں",
+    ar: "📥 كل الملفات", id: "📥 Semua File", ms: "📥 Semua Fail", tr: "📥 Tüm Dosyalar",
+    ru: "📥 Все файлы", es: "📥 Todos los archivos", fr: "📥 Tous les fichiers", de: "📥 Alle Dateien",
+    pt: "📥 Todos os arquivos", vi: "📥 Tất cả tệp", th: "📥 ไฟล์ทั้งหมด", zh: "📥 所有文件",
+    ja: "📥 すべてのファイル", ko: "📥 모든 파일",
+  },
+  "📢 Broadcast": {
+    en: "📢 Broadcast", bn: "📢 ব্রডকাস্ট", hi: "📢 प्रसारण", ur: "📢 نشریات",
+    ar: "📢 بث", id: "📢 Siaran", ms: "📢 Siaran", tr: "📢 Yayın",
+    ru: "📢 Рассылка", es: "📢 Difusión", fr: "📢 Diffusion", de: "📢 Übertragung",
+    pt: "📢 Transmissão", vi: "📢 Phát sóng", th: "📢 ประกาศ", zh: "📢 广播",
+    ja: "📢 一斉配信", ko: "📢 방송",
+  },
+  "⚙️ Settings": {
+    en: "⚙️ Settings", bn: "⚙️ সেটিংস", hi: "⚙️ सेटिंग्स", ur: "⚙️ ترتیبات",
+    ar: "⚙️ الإعدادات", id: "⚙️ Pengaturan", ms: "⚙️ Tetapan", tr: "⚙️ Ayarlar",
+    ru: "⚙️ Настройки", es: "⚙️ Ajustes", fr: "⚙️ Paramètres", de: "⚙️ Einstellungen",
+    pt: "⚙️ Configurações", vi: "⚙️ Cài đặt", th: "⚙️ ตั้งค่า", zh: "⚙️ 设置",
+    ja: "⚙️ 設定", ko: "⚙️ 설정",
+  },
+  "🎯 Tasks": {
+    en: "🎯 Tasks", bn: "🎯 টাস্ক", hi: "🎯 कार्य", ur: "🎯 کام",
+    ar: "🎯 المهام", id: "🎯 Tugas", ms: "🎯 Tugasan", tr: "🎯 Görevler",
+    ru: "🎯 Задания", es: "🎯 Tareas", fr: "🎯 Tâches", de: "🎯 Aufgaben",
+    pt: "🎯 Tarefas", vi: "🎯 Nhiệm vụ", th: "🎯 งาน", zh: "🎯 任务",
+    ja: "🎯 タスク", ko: "🎯 작업",
+  },
+  "👤 User Manage": {
+    en: "👤 User Manage", bn: "👤 ইউজার ম্যানেজ", hi: "👤 उपयोगकर्ता प्रबंधन", ur: "👤 صارف کا انتظام",
+    ar: "👤 إدارة المستخدمين", id: "👤 Kelola Pengguna", ms: "👤 Urus Pengguna", tr: "👤 Kullanıcı Yönetimi",
+    ru: "👤 Управление", es: "👤 Gestionar usuarios", fr: "👤 Gérer utilisateurs", de: "👤 Benutzer verwalten",
+    pt: "👤 Gerenciar usuários", vi: "👤 Quản lý người dùng", th: "👤 จัดการผู้ใช้", zh: "👤 用户管理",
+    ja: "👤 ユーザー管理", ko: "👤 사용자 관리",
+  },
+  "🔙 User Menu": {
+    en: "🔙 User Menu", bn: "🔙 ইউজার মেনু", hi: "🔙 यूज़र मेनू", ur: "🔙 صارف مینو",
+    ar: "🔙 قائمة المستخدم", id: "🔙 Menu Pengguna", ms: "🔙 Menu Pengguna", tr: "🔙 Kullanıcı Menüsü",
+    ru: "🔙 Меню пользователя", es: "🔙 Menú usuario", fr: "🔙 Menu utilisateur", de: "🔙 Benutzermenü",
+    pt: "🔙 Menu usuário", vi: "🔙 Menu người dùng", th: "🔙 เมนูผู้ใช้", zh: "🔙 用户菜单",
+    ja: "🔙 ユーザーメニュー", ko: "🔙 사용자 메뉴",
+  },
+  "🛠️ Admin Panel": {
+    en: "🛠️ Admin Panel", bn: "🛠️ অ্যাডমিন প্যানেল", hi: "🛠️ एडमिन पैनल", ur: "🛠️ ایڈمن پینل",
+    ar: "🛠️ لوحة الإدارة", id: "🛠️ Panel Admin", ms: "🛠️ Panel Admin", tr: "🛠️ Yönetici Paneli",
+    ru: "🛠️ Админ-панель", es: "🛠️ Panel Admin", fr: "🛠️ Panneau admin", de: "🛠️ Admin-Panel",
+    pt: "🛠️ Painel Admin", vi: "🛠️ Bảng quản trị", th: "🛠️ แผงผู้ดูแล", zh: "🛠️ 管理面板",
+    ja: "🛠️ 管理パネル", ko: "🛠️ 관리자 패널",
+  },
+  "📱 OTP Admin": {
+    en: "📱 OTP Admin", bn: "📱 OTP অ্যাডমিন", hi: "📱 OTP एडमिन", ur: "📱 OTP ایڈمن",
+    ar: "📱 OTP إدارة", id: "📱 Admin OTP", ms: "📱 Admin OTP", tr: "📱 OTP Yönetici",
+    ru: "📱 OTP Админ", es: "📱 Admin OTP", fr: "📱 Admin OTP", de: "📱 OTP-Admin",
+    pt: "📱 Admin OTP", vi: "📱 Quản trị OTP", th: "📱 ผู้ดูแล OTP", zh: "📱 OTP 管理",
+    ja: "📱 OTP管理", ko: "📱 OTP 관리자",
+  },
+  "👮 Sub Admins": {
+    en: "👮 Sub Admins", bn: "👮 সাব অ্যাডমিন", hi: "👮 उप एडमिन", ur: "👮 ذیلی ایڈمن",
+    ar: "👮 مشرفون فرعيون", id: "👮 Sub Admin", ms: "👮 Sub Admin", tr: "👮 Alt Yönetici",
+    ru: "👮 Субадмины", es: "👮 Sub Admins", fr: "👮 Sous-admins", de: "👮 Sub-Admins",
+    pt: "👮 Sub Admins", vi: "👮 Quản trị phụ", th: "👮 ผู้ดูแลย่อย", zh: "👮 子管理员",
+    ja: "👮 サブ管理者", ko: "👮 하위 관리자",
+  },
+  // ─── Common UI ───
+  "⬅️ Back": {
+    en: "⬅️ Back", bn: "⬅️ ফিরে যান", hi: "⬅️ वापस", ur: "⬅️ واپس",
+    ar: "⬅️ رجوع", id: "⬅️ Kembali", ms: "⬅️ Kembali", tr: "⬅️ Geri",
+    ru: "⬅️ Назад", es: "⬅️ Atrás", fr: "⬅️ Retour", de: "⬅️ Zurück",
+    pt: "⬅️ Voltar", vi: "⬅️ Quay lại", th: "⬅️ กลับ", zh: "⬅️ 返回",
+    ja: "⬅️ 戻る", ko: "⬅️ 뒤로",
+  },
+  "✅ Confirm": {
+    en: "✅ Confirm", bn: "✅ নিশ্চিত", hi: "✅ पुष्टि", ur: "✅ تصدیق",
+    ar: "✅ تأكيد", id: "✅ Konfirmasi", ms: "✅ Sahkan", tr: "✅ Onayla",
+    ru: "✅ Подтвердить", es: "✅ Confirmar", fr: "✅ Confirmer", de: "✅ Bestätigen",
+    pt: "✅ Confirmar", vi: "✅ Xác nhận", th: "✅ ยืนยัน", zh: "✅ 确认",
+    ja: "✅ 確認", ko: "✅ 확인",
+  },
+  "❌ Cancel": {
+    en: "❌ Cancel", bn: "❌ বাতিল", hi: "❌ रद्द", ur: "❌ منسوخ",
+    ar: "❌ إلغاء", id: "❌ Batal", ms: "❌ Batal", tr: "❌ İptal",
+    ru: "❌ Отмена", es: "❌ Cancelar", fr: "❌ Annuler", de: "❌ Abbrechen",
+    pt: "❌ Cancelar", vi: "❌ Hủy", th: "❌ ยกเลิก", zh: "❌ 取消",
+    ja: "❌ キャンセル", ko: "❌ 취소",
+  },
+  "🔄 Refresh": {
+    en: "🔄 Refresh", bn: "🔄 রিফ্রেশ", hi: "🔄 रिफ्रेश", ur: "🔄 ریفریش",
+    ar: "🔄 تحديث", id: "🔄 Segarkan", ms: "🔄 Muat semula", tr: "🔄 Yenile",
+    ru: "🔄 Обновить", es: "🔄 Actualizar", fr: "🔄 Actualiser", de: "🔄 Aktualisieren",
+    pt: "🔄 Atualizar", vi: "🔄 Làm mới", th: "🔄 รีเฟรช", zh: "🔄 刷新",
+    ja: "🔄 更新", ko: "🔄 새로고침",
+  },
+};
 
-let installed = false;
+// ═══════════════════════════════════════════════════════════
+// ENGINE
+// ═══════════════════════════════════════════════════════════
+export function createI18n({ db, labels }) {
+  const cache = new Map(); // uid → lang
+  const reverse = new Map(); // lang → Map(translatedLabel → englishLabel)
+  const labelsSet = labels || new Set(Object.keys(T));
 
-export function createI18n({ db, labels, langLabel }) {
-  const col = db.collection("i18n_cache");
-  const als = new AsyncLocalStorage();
-  const mem = new Map();
-  const inflight = new Map();
-  const langCache = new Map();
-  const revMaps = new Map();
-
-  /* ---------------- machine translation ---------------- */
-  // একসাথে সর্বোচ্চ ২টা অনুরোধ, প্রতিটার মাঝে ছোট বিরতি; 429 পেলে exponential backoff
-  let blockedUntil = 0;
-  let backoff = 0;
-  let active = 0;
-  let lastStart = 0;
-  const waiters = [];
-  const MAX_CONC = 2, GAP_MS = 250, MAX_QUEUE = 30;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-  async function acquire() {
-    if (active < MAX_CONC) active++;
-    else {
-      if (waiters.length >= MAX_QUEUE) return false;
-      await new Promise((r) => waiters.push(r)); // slot handed over
+  function buildReverse(lang) {
+    const m = new Map();
+    for (const [en, tr] of Object.entries(T)) {
+      const v = tr[lang];
+      if (v && v !== en) m.set(v, en);
     }
-    const w = lastStart + GAP_MS - Date.now();
-    lastStart = Math.max(Date.now(), lastStart + GAP_MS);
-    if (w > 0) await sleep(w);
-    return true;
-  }
-  function release() {
-    const n = waiters.shift();
-    if (n) n(); else active--;
+    reverse.set(lang, m);
   }
 
-  let lastErr = "";
-  async function mt(text, sl, tl) {
-    if (Date.now() < blockedUntil) return null;
-    if (!(await acquire())) return null;
+  const getLang = async (id) => {
+    if (cache.has(id)) return cache.get(id);
     try {
-      if (Date.now() < blockedUntil) return null;
-      const tries = [];
-      if (GT_KEY) {
-        tries.push(async () => {
-          const r = await axios.post("https://translation.googleapis.com/language/translate/v2",
-            { q: text, source: sl, target: tl, format: "text" }, { params: { key: GT_KEY }, timeout: 10000 });
-          return r.data?.data?.translations?.[0]?.translatedText || null;
-        });
-      } else {
-        for (const host of ["translate.googleapis.com", "translate.google.com"]) {
-          tries.push(async () => {
-            const r = await axios.get(`https://${host}/translate_a/single`, {
-              params: { client: "gtx", sl, tl, dt: "t", q: text }, timeout: 10000,
-              headers: { "User-Agent": "Mozilla/5.0" },
-            });
-            const parts = r.data?.[0];
-            return Array.isArray(parts) ? parts.map((p) => p?.[0] || "").join("") : null;
-          });
-        }
-        tries.push(async () => {
-          const r = await axios.get("https://api.mymemory.translated.net/get", { params: { q: text, langpair: `${sl}|${tl}` }, timeout: 10000 });
-          const t = r.data?.responseData?.translatedText;
-          return t && !/MYMEMORY WARNING|QUERY LENGTH/i.test(t) ? t : null;
-        });
-      }
-      let limited = false;
-      for (const fn of tries) {
-        try {
-          const out = await fn();
-          if (out && out.trim()) { lastErr = ""; backoff = 0; return out; }
-        } catch (e) {
-          lastErr = `${e.response?.status || ""} ${e.message}`.trim();
-          if (e.response?.status === 429) { limited = true; break; }
-        }
-      }
-      if (limited) {
-        backoff = Math.min(Math.max(backoff * 2, 30000), 600000);
-        blockedUntil = Date.now() + backoff;
-        console.error(`i18n mt rate-limited, ${Math.round(backoff / 1000)}s বিশ্রাম`);
-      } else {
-        blockedUntil = Date.now() + 15000; // সবগুলো ব্যর্থ হলে ১৫ সেকেন্ড বিশ্রাম
-        console.error("i18n mt failed:", lastErr);
-      }
-      return null;
-    } finally {
-      release();
+      const s = await db.collection("users").doc(String(id)).get();
+      const l = (s.exists && s.data().lang) || "en";
+      cache.set(id, l);
+      return l;
+    } catch {
+      return "en";
     }
-  }
-  async function diag() {
-    blockedUntil = 0;
-    backoff = 0;
-    const en = await mt("আপনার ব্যালেন্স", "bn", "en");
-    const hi = await mt("আপনার ব্যালেন্স", "bn", "hi");
-    return { en, hi, lastErr, officialKey: !!GT_KEY };
-  }
-
-  function cached(key, sl, tl, text) {
-    if (mem.has(key)) return Promise.resolve(mem.get(key));
-    if (inflight.has(key)) return inflight.get(key);
-    const p = (async () => {
-      const id = crypto.createHash("md5").update(key).digest("hex");
-      try {
-        const s = await col.doc(id).get();
-        if (s.exists && s.data().t) { mem.set(key, s.data().t); return s.data().t; }
-      } catch { /* ignore */ }
-      const out = await mt(text, sl, tl);
-      if (out && out.trim()) {
-        mem.set(key, out);
-        if (mem.size > 30000) mem.delete(mem.keys().next().value);
-        col.doc(id).set({ k: key.slice(0, 500), t: out, at: Date.now() }).catch(() => {});
-        return out;
-      }
-      return null;
-    })().finally(() => inflight.delete(key));
-    inflight.set(key, p);
-    return p;
-  }
-
-  /* ---------------- একটা লাইন/টুকরো অনুবাদ ---------------- */
-  async function trPiece(raw, lang, allowLatin, isButton) {
-    const m = raw.match(/^([^\p{L}\p{N}]*)([\s\S]*?)([^\p{L}\p{N}]*)$/u);
-    if (!m) return raw;
-    const [, pre, core, post] = m;
-    if (!core || !/\p{L}/u.test(core)) return raw;
-    const bn = BN.test(core);
-    if (!bn) {
-      if (!allowLatin || !LOWER_WORD.test(core)) return raw;
-      if (!isButton && !/\s/.test(core.trim())) return raw; // মেসেজে একক ইংরেজি শব্দ (নাম/ব্র্যান্ড) অনুবাদ হয় না
-    }
-    const sl = bn ? "bn" : "en";
-    const target = MT_CODE[lang];
-    if (!target || sl === lang) return raw;
-
-    const nums = [];
-    const templ = core.replace(NUM, (x) => { nums.push(x); return `{${nums.length - 1}}`; });
-    let out = await cached(`${sl}|${target}|${templ}`, sl, target, templ);
-    if (out) {
-      out = out.replace(/\{\s*(\d+)\s*\}/g, "{$1}");
-      if (!nums.every((_, i) => out.includes(`{${i}}`))) out = null;
-    }
-    if (out) out = out.replace(/\{(\d+)\}/g, (_, i) => nums[Number(i)] ?? "");
-    else if (nums.length) out = await cached(`${sl}|${target}|${core}`, sl, target, core);
-    if (!out) return raw;
-    return pre + out.trim() + post;
-  }
-
-  async function trLines(s, lang, allowLatin, isButton) {
-    const lines = s.split("\n");
-    return (await Promise.all(lines.map((l) => trPiece(l, lang, allowLatin, isButton)))).join("\n");
-  }
-
-  const FULL = new Set(["code", "pre", "tg-emoji"]);
-  const LATIN_SKIP = new Set(["b", "a", "code", "pre"]);
-  async function trHtml(html, lang, allowLatin) {
-    const toks = html.split(/(<[^>]*>)/);
-    let full = 0, latin = 0;
-    const jobs = [];
-    toks.forEach((tok, i) => {
-      if (!tok) return;
-      if (tok.startsWith("<")) {
-        const m = tok.match(/^<\s*(\/?)\s*([a-zA-Z-]+)/);
-        if (!m) return;
-        const name = m[2].toLowerCase();
-        const d = m[1] ? -1 : /\/>$/.test(tok) ? 0 : 1;
-        if (FULL.has(name)) full = Math.max(0, full + d);
-        if (LATIN_SKIP.has(name)) latin = Math.max(0, latin + d);
-        return;
-      }
-      if (full > 0) return;
-      jobs.push(trLines(dec(tok), lang, allowLatin && latin === 0, false).then((r) => { toks[i] = enc(r); }));
-    });
-    await Promise.all(jobs);
-    return toks.join("");
-  }
-
-  /* ---------------- ভাষা ---------------- */
-  async function langOf(id) {
-    const k = String(id);
-    const c = langCache.get(k);
-    if (c && Date.now() - c.at < 600000) return c.lang;
-    let lang = null;
-    try {
-      const s = await db.collection("users").doc(k).get();
-      lang = s.exists ? s.data().lang || null : null;
-    } catch { /* ignore */ }
-    if (lang && !LANG_CODES.has(lang)) lang = null;
-    langCache.set(k, { lang, at: Date.now() });
-    return lang;
-  }
-  const setLang = (id, lang) => { langCache.set(String(id), { lang: lang || null, at: Date.now() }); };
-
-  /* ---------------- বাটন ---------------- */
-  const flagOf = (lang) => LANGS.find((l) => l[0] === lang)?.[1] || "🌐";
-  async function labelTr(text, lang) {
-    let t = await trPiece(text, lang, true, true);
-    if (langLabel && text === langLabel) t = t.replace(/^🌐/, flagOf(lang)); // ভাষা বাটনে নির্বাচিত দেশের পতাকা
-    return t;
-  }
-  async function fixMarkup(m, lang) {
-    if (!m || typeof m !== "object") return m;
-    const fixBtn = async (b) => {
-      const isStr = typeof b === "string";
-      const text = isStr ? b : b?.text;
-      if (typeof text !== "string") return b;
-      let t = text;
-      if (text.includes(NT)) t = text.split(NT).join("");
-      else if (lang && !b?.copy_text && !b?.url) t = await labelTr(text, lang);
-      return isStr ? t : { ...b, text: t };
-    };
-    const out = { ...m };
-    for (const k of ["inline_keyboard", "keyboard"]) {
-      if (Array.isArray(m[k])) out[k] = await Promise.all(m[k].map((row) => Promise.all((row || []).map(fixBtn))));
-    }
-    return out;
-  }
-
-  /* ---------------- Telegram API ধরা ---------------- */
-  const TEXT_KEYS = {
-    sendMessage: "text", editMessageText: "text", answerCallbackQuery: "text",
-    editMessageCaption: "caption", sendPhoto: "caption", sendVideo: "caption", sendDocument: "caption", sendAnimation: "caption",
   };
-  async function localize(method, payload) {
-    if (!payload || typeof payload !== "object") return payload;
-    const key = TEXT_KEYS[method];
-    const rm = payload.reply_markup;
-    const hasMarkup = rm && typeof rm === "object" && (Array.isArray(rm.inline_keyboard) || Array.isArray(rm.keyboard));
-    if (!key && !hasMarkup) return payload;
 
-    let uid = payload.chat_id;
-    if (method === "answerCallbackQuery") uid = als.getStore()?.uid;
-    const id = Number(uid);
-    const lang = Number.isFinite(id) && id > 0 ? await langOf(id) : null;
+  const setLang = (id, l) => {
+    if (LANG_CODES.has(l)) cache.set(String(id), l);
+  };
 
-    const out = { ...payload };
-    const t = key ? out[key] : null;
-    if (typeof t === "string" && t) {
-      if (t.includes(NT)) out[key] = t.split(NT).join("");
-      else if (lang) {
-        const otp = /NEW OTP RECEIVED|OTP CODE/.test(t); // OTP মেসেজের ইংরেজি অংশ অপরিবর্তিত
-        out[key] = payload.parse_mode === "HTML" ? await trHtml(t, lang, !otp) : await trLines(t, lang, !otp, false);
+  // Translate a single string
+  const t = (key, lang = "en") => {
+    const entry = T[key];
+    if (!entry) return key;
+    return entry[lang] || entry.en || key;
+  };
+
+  // Translate all known menu labels in a text
+  const tText = (text, lang = "en") => {
+    if (lang === "en") return text;
+    if (!reverse.has(lang)) buildReverse(lang);
+    const rmap = reverse.get(lang);
+    // Replace translated back to english so handlers work
+    let out = text;
+    for (const [translated, en] of rmap) {
+      if (out.includes(translated)) out = out.split(translated).join(en);
+    }
+    return out;
+  };
+
+  // Middleware: translate incoming buttons (translated → english)
+  const middleware = async (ctx, next) => {
+    if (ctx.message?.text) {
+      const lang = await getLang(ctx.from?.id);
+      if (lang !== "en") {
+        const orig = ctx.message.text;
+        const trans = tText(orig, lang);
+        if (trans !== orig) ctx.message.text = trans;
       }
     }
-    if (hasMarkup) out.reply_markup = await fixMarkup(rm, lang);
-    return out;
-  }
+    return next();
+  };
 
-  if (!installed) {
-    installed = true;
-    const orig = Telegram.prototype.callApi;
-    Telegram.prototype.callApi = async function (method, payload, ...rest) {
-      let p = payload;
-      try { p = await localize(method, payload); } catch (e) { console.error("i18n localize:", e.message); }
-      return orig.call(this, method, p, ...rest);
-    };
-  }
+  const diag = async () => ({
+    totalLangs: LANGS.length,
+    totalStrings: Object.keys(T).length,
+    officialKey: false,
+    en: "in-file",
+    hi: "in-file",
+    lastErr: null,
+  });
 
-  /* ---------------- ইনকামিং: অনুবাদ করা মেনু বাটন → আসল বাটন ---------------- */
-  async function getRev(lang) {
-    if (revMaps.has(lang)) return revMaps.get(lang);
-    const map = new Map();
-    await Promise.all([...labels].map(async (l) => {
-      const t = await labelTr(l, lang);
-      if (t && t !== l) map.set(t.trim(), l);
-    }));
-    revMaps.set(lang, map);
-    return map;
-  }
-
-  async function middleware(ctx, next) {
-    const uid = ctx.from?.id;
-    if (!uid) return next();
-    return als.run({ uid }, async () => {
-      const t = ctx.message?.text;
-      if (t && ctx.chat?.type === "private" && !t.startsWith("/") && !labels.has(t)) {
-        const lang = await langOf(uid);
-        if (lang) {
-          const o = (await getRev(lang)).get(t.trim());
-          if (o) ctx.update.message.text = o;
-        }
-      }
-      return next();
-    });
-  }
-
-  return { middleware, setLang, langOf, diag };
+  return { t, tText, getLang, setLang, middleware, diag, T, LANGS };
 }
+
+// ═══════════════════════════════════════════════════════════
+// LANGUAGE PICKER KEYBOARD
+// ═══════════════════════════════════════════════════════════
+import { Markup } from "telegraf";
+export function langKb(currentLang = "en") {
+  const ib = (text, data, style) => ({ text, callback_data: data, style });
+  const btns = LANGS.map(([code, flag, name]) =>
+    ib(
+      `${flag} ${name}${code === currentLang ? " ✓" : ""}`,
+      `lang:${code}`,
+      code === "en" || code === "bn" ? "success" : "primary"
+    )
+  );
+  const rows = [];
+  for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
+  return Markup.inlineKeyboard(rows);
+}
+
+export const langPickerText = (current = "en") =>
+  `╭───「 🌐 <b>Language · ভাষা</b> 」\n│\n` +
+  `│  🎯 Choose your language\n` +
+  `│  🌍 ${LANGS.length} languages available\n` +
+  `│  📌 Current: <b>${{ en: "English" }[current] || current}</b>\n` +
+  `╰──────────────────────────`;
