@@ -1,0 +1,475 @@
+@@FILE shop.js
+
+@@R import
+<<<
+import { NT } from "./i18n.js";
+===
+import { NT } from "./i18n.js";
+import { FieldPath } from "firebase-admin/firestore";
+>>>
+
+@@X buy
+<<<
+  // ---- আসল কেনা \(transaction\) ----.*?(?=  bot\.action\(/\^sh_ok:)
+===
+  // ---- আসল কেনা (transaction) — stock সরাসরি chunk ডকুমেন্ট থেকে গোনা/কাটা হয় ----
+  const stockRange = (pid) =>
+    db.collection("shop_stock").where(FieldPath.documentId(), ">=", `${pid}__`).where(FieldPath.documentId(), "<", `${pid}__\uf8ff`);
+
+  async function recount(pid) {
+    const sn = await stockRange(pid).get();
+    let n = 0;
+    sn.forEach((x) => { n += (Array.isArray(x.get("rows")) ? x.get("rows").length : 0); });
+    await db.collection("shop_products").doc(pid).update({ stock: n }).catch(() => {});
+    return n;
+  }
+  async function recountAll() {
+    const ps = await db.collection("shop_products").get();
+    for (const x of ps.docs) await recount(x.id).catch(() => {});
+  }
+
+  async function buy(uid, user, pid, qty) {
+    const pref = db.collection("shop_products").doc(pid);
+    const uref = userRef(uid);
+    return db.runTransaction(async (tx) => {
+      const [ps, us] = await Promise.all([tx.get(pref), tx.get(uref)]);
+      if (!ps.exists || ps.data().active === false) throw new Error("NO_PRODUCT");
+      if (!us.exists) throw new Error("NO_USER");
+      const p = ps.data();
+      const total = round2(qty * Number(p.price));
+      const bal = Number(us.get("shopBalance")) || 0;
+      if (bal < total) throw new Error("LOW_BALANCE");
+
+      const qs = await tx.get(stockRange(pid).limit(Math.max(qty, 1)));
+      const docs = qs.docs.slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      let need = qty;
+      const taken = [], edits = [];
+      for (const dsn of docs) {
+        if (need <= 0) break;
+        const rows = Array.isArray(dsn.get("rows")) ? dsn.get("rows") : [];
+        const use = rows.slice(0, need);
+        taken.push(...use);
+        need -= use.length;
+        edits.push({ ref: dsn.ref, remain: rows.slice(use.length) });
+      }
+      if (need > 0) throw new Error("NO_STOCK");
+
+      for (const e of edits) {
+        if (e.remain.length) tx.update(e.ref, { rows: e.remain }); else tx.delete(e.ref);
+      }
+      tx.update(pref, { stock: FieldValue.increment(-qty), sold: FieldValue.increment(qty) });
+      tx.update(uref, { shopBalance: round2(bal - total) });
+      const joined = taken.join("\n");
+      const oref = db.collection("shop_orders").doc();
+      tx.set(oref, {
+        userId: String(uid), username: user.username || "", productId: pid, productName: p.name, catId: p.catId || "",
+        qty, unit: Number(p.price), total, data: joined.length < 800000 ? joined : "", at: Timestamp.now(),
+      });
+      return { oid: oref.id, name: p.name, total, lines: taken, left: round2(bal - total) };
+    });
+  }
+
+>>>
+
+@@R sh_ok-tail
+<<<
+    await sendOrderFile(ctx.from.id, r.name, r.lines, qty, r.oid);
+  }));
+===
+  }));
+>>>
+
+@@R sh_ok-send
+<<<
+    await screen(ctx, `${hd("✅", "Purchase সফল!")}
+===
+    const delivered = await sendOrderFile(ctx.from.id, r.name, r.lines, qty, r.oid).catch((e) => { console.error("deliver:", e.message); return false; });
+    await screen(ctx, `${hd("✅", "Purchase সফল!")}
+>>>
+
+@@R sent-text
+<<<
+📎 ফাইল পাঠানো হচ্ছে…
+===
+${delivered ? "📎 ফাইল ওপরে পাঠানো হয়েছে।" : "⚠️ ফাইল পাঠাতে সমস্যা — 📦 My Orders থেকে নামান।"}
+>>>
+
+@@X addStock
+<<<
+  // নতুন row গুলো chunk করে সেভ\n  async function addStock.*?(?=\n  async function handleDocument)
+===
+  // নতুন row গুলো chunk করে সেভ (id = pid__<সময়>_<n>, তাই কখনো ধাক্কা খায় না)
+  async function addStock(pid, lines) {
+    const pref = db.collection("shop_products").doc(pid);
+    const base = String(Date.now()).padStart(14, "0");
+    const ops = [];
+    let n = 0;
+    for (let i = 0; i < lines.length; i += CHUNK) {
+      const id = `${pid}__${base}_${String(n++).padStart(4, "0")}`;
+      ops.push((b) => b.set(db.collection("shop_stock").doc(id), { pid, rows: lines.slice(i, i + CHUNK), at: Date.now() }));
+    }
+    ops.push((b) => b.update(pref, { stock: FieldValue.increment(lines.length) }));
+    await d.commitOps(ops);
+    return lines.length;
+  }
+>>>
+
+@@R delete-product
+<<<
+    for (let i = 0; i < (p.chunks || 0); i++) ops.push((b) => b.delete(db.collection("shop_stock").doc(`${pid}__${i}`)));
+===
+    (await stockRange(pid).get()).docs.forEach((x) => ops.push((b) => b.delete(x.ref)));
+>>>
+
+@@R confirm-heal
+<<<
+    if (qty > (p.stock || 0)) return screen(ctx, 
+===
+    if (qty > (p.stock || 0)) p.stock = await recount(pid);
+    if (qty > (p.stock || 0)) return screen(ctx, 
+>>>
+
+@@R page-heal
+<<<
+    if (p.stock > 0) rows.push([ib("🛒 Purchase", `sh_q:${p.id}`, "success")]);
+===
+    if (!(p.stock > 0)) p.stock = await recount(p.id);
+    if (p.stock > 0) rows.push([ib("🛒 Purchase", `sh_q:${p.id}`, "success")]);
+>>>
+
+@@R rc-button
+<<<
+        [ib("➕ Stock যোগ (Excel)", `sha_stk:${pid}`, "success")],
+===
+        [ib("➕ Stock যোগ (Excel)", `sha_stk:${pid}`, "success"), ib("🔧 Recount", `sha_rc:${pid}`, "primary")],
+>>>
+
+@@R rc-handler
+<<<
+  A(/^sha_pn:(.+)$/,
+===
+  A(/^sha_rc:(.+)$/, async (ctx) => { await recount(ctx.match[1]); return prodAdmin(ctx, ctx.match[1]); });
+  A(/^sha_pn:(.+)$/,
+>>>
+
+@@R return
+<<<
+return { open, openTransfer: trHome, handleText, handleDocument, adminHome };
+===
+return { open, openTransfer: trHome, handleText, handleDocument, adminHome, recount, start: async () => { await recountAll(); console.log("✅ Shop stock recount সম্পন্ন"); } };
+>>>
+
+@@FILE number_panel.js
+
+@@R sendRich-sig
+<<<
+  async function sendRich(chatId, html, markup) {
+===
+  const tgFor = (id) => (id && d.subTg && d.subTg(id)) || bot.telegram;
+  async function sendRich(chatId, html, markup, tg = bot.telegram) {
+>>>
+
+@@R sendRich-go
+<<<
+const go = (t, m) => bot.telegram.sendMessage(chatId, t,
+===
+const go = (t, m) => tg.sendMessage(chatId, t,
+>>>
+
+@@R kb-sig
+<<<
+  function buildOtpKeyboard(scope, otp) {
+===
+  function buildOtpKeyboard(scope, otp, uname) {
+>>>
+
+@@R kb-link
+<<<
+const link = GET_NUMBER_URL || (bot.botInfo?.username ? `https://t.me/${bot.botInfo.username}` : "");
+===
+const link = uname ? `https://t.me/${uname}` : GET_NUMBER_URL || (bot.botInfo?.username ? `https://t.me/${bot.botInfo.username}` : "");
+>>>
+
+@@R refresh-tg
+<<<
+const send = (rs) => bot.telegram.editMessageText(view.chatId,
+===
+const send = (rs) => (view.tg || bot.telegram).editMessageText(view.chatId,
+>>>
+
+@@R view-tg
+<<<
+chatId: cid, messageId: mid, rerender: opts.auto,
+===
+chatId: cid, messageId: mid, tg: ctx.telegram, rerender: opts.auto,
+>>>
+
+@@R view-key
+<<<
+      const key = `${cid}:${mid}`;
+===
+      const key = `${ctx.subBot?.id || 0}:${cid}:${mid}`;
+>>>
+
+@@R homeRows
+<<<
+const homeRows = (cfg) => {
+===
+const homeRows = (cfg, ctx) => {
+>>>
+
+@@R hide-transfer
+<<<
+    rows.push([ib("🔄 Balance Transfer", "sh_tr", "primary")]);
+===
+    if (!ctx?.subBot) rows.push([ib("🔄 Balance Transfer", "sh_tr", "primary")]);
+>>>
+
+@@R homeRows-calls | 2
+<<<
+homeRows(await getCfg())
+===
+homeRows(await getCfg(), ctx)
+>>>
+
+@@R track-sig
+<<<
+    function track(number, uid, country, operator, range) {
+===
+    function track(number, uid, country, operator, range, botId = "") {
+>>>
+
+@@R track-v
+<<<
+operator: operator || "", range: range || "", allocatedAt: Date.now() };
+===
+operator: operator || "", range: range || "", botId: botId || "", allocatedAt: Date.now() };
+>>>
+
+@@R track-call
+<<<
+track(x.number, uid, x.country || countryName, x.operator || operatorName, range);
+===
+track(x.number, uid, x.country || countryName, x.operator || operatorName, range, ctx.subBot?.id || "");
+>>>
+
+@@R track2-sig
+<<<
+  function track2(number, uid, country, range) {
+===
+  function track2(number, uid, country, range, botId = "") {
+>>>
+
+@@R track2-v
+<<<
+const v = { userId: String(uid), number, country: country || "Unknown", range: range || "", allocatedAt: Date.now() };
+===
+const v = { userId: String(uid), number, country: country || "Unknown", range: range || "", botId: botId || "", allocatedAt: Date.now() };
+>>>
+
+@@R track2-call
+<<<
+track2(n.number, uid, n.country, n.range);
+===
+track2(n.number, uid, n.country, n.range, ctx.subBot?.id || "");
+>>>
+
+@@R ivas-info
+<<<
+info: { userId: lease.userId, country: lease.country, range: lease.range || range }
+===
+info: { userId: lease.userId, country: lease.country, range: lease.range || range, botId: lease.botId || "" }
+>>>
+
+@@X postGroup
+<<<
+    let groupSent = false;\n    const postGroup = \(\) => \{.*?\n    \};
+===
+    let groupSent = false;
+    const postGroup = () => {
+      if (groupSent) return;
+      groupSent = true;
+      const msg = buildOtpMessage("group", { number, otp, service, full, country, masked: true, panel, range });
+      if (GROUP_ID) {
+        sendRich(GROUP_ID, msg, buildOtpKeyboard("group", otp)).catch((e) => console.error("group send:", e.description || e.message));
+      }
+      const sg = info?.botId && d.subGroup ? d.subGroup(info.botId) : "";
+      if (sg && String(sg) !== String(GROUP_ID)) {
+        sendRich(sg, msg, buildOtpKeyboard("group", otp, d.subUser?.(info.botId)), tgFor(info.botId))
+          .catch((e) => console.error("sub group send:", e.description || e.message));
+      }
+    };
+>>>
+
+@@R dm-sub
+<<<
+await sendRich(Number(info.userId), html + extra, buildOtpKeyboard("user", otp));
+===
+await sendRich(Number(info.userId), html + extra, buildOtpKeyboard("user", otp), tgFor(info.botId));
+>>>
+
+@@FILE bot.js
+
+@@R import
+<<<
+import { createBinancePay } from "./binancepay.js";
+===
+import { createBinancePay } from "./binancepay.js";
+import { createSubBots } from "./subbots.js";
+>>>
+
+@@X cmdStart
+<<<
+async function cmdStart\(ctx\) \{.*?\n\}\n\nasync function cmdMenu
+===
+async function ensureUser(f, payload = "") {
+  const ex = await getUser(f.id);
+  if (ex) return { u: ex, created: false };
+  let code = genReferCode();
+  for (let i = 0; i < 5; i++) {
+    const dup = await db.collection("users").where("myReferCode", "==", code).limit(1).get();
+    if (dup.empty) break;
+    code = genReferCode();
+  }
+  let referrerId = null;
+  if (payload) {
+    if (/^ref_\d+$/i.test(payload)) {
+      const rid = payload.slice(4);
+      if (rid !== String(f.id) && (await userRef(rid).get()).exists) referrerId = rid;
+    } else {
+      const refSnap = await db.collection("users").where("myReferCode", "==", payload.toUpperCase()).limit(1).get();
+      if (!refSnap.empty) {
+        referrerId = refSnap.docs[0].id;
+        if (referrerId === String(f.id)) referrerId = null;
+      }
+    }
+  }
+  const now = Timestamp.now();
+  const doc = {
+    username: f.first_name || f.username || "User", telegramId: f.id, telegramUsername: f.username || null, email: null,
+    role: "user", authProvider: "telegram", balance: 0, otpBalance: 0, otpCount: 0, totalGood: 0, totalBad: 0, totalPending: 0,
+    myReferCode: code, referredBy: referrerId, referCount: 0, totalReferEarning: 0, wallets: {},
+    customBadge: null, customBadgeColor: null, createdAt: now, telegramLinkedAt: now,
+  };
+  try {
+    await userRef(f.id).create(doc);
+    if (referrerId) {
+      await userRef(referrerId).update({ referCount: FieldValue.increment(1) }).catch(() => {});
+      await dm(referrerId, `🎉 <b>নতুন রেফার!</b>\n\nআপনার লিংক দিয়ে <b>${esc(doc.username)}</b> বটে জয়েন করেছে।`);
+    }
+    return { u: { id: String(f.id), ...doc }, created: true };
+  } catch (e) {
+    if (e.code !== 6) throw e;
+    return { u: await getUser(f.id), created: false };
+  }
+}
+
+async function cmdStart(ctx) {
+  const f = ctx.from;
+  const payload = String(ctx.startPayload || (ctx.message?.text || "").trim().split(/\s+/)[1] || "").trim();
+  const { u, created } = await ensureUser(f, payload);
+  if (created) {
+    await ctx.reply(
+      `${hd("🎉", "স্বাগতম ADQ Income Zone-এ!")}\n👤 নাম: <b>${esc(u.username)}</b>\n🆔 UID: <code>${f.id}</code>\n🎁 Refer Code: <code>${u.myReferCode}</code>\n\n<blockquote>✅ অ্যাকাউন্ট তৈরি হয়েছে!\n📋 "Task Submit" থেকে আয় শুরু করুন।\n📱 OTP থেকে আয় করতে "NUMBER PANEL" ব্যবহার করুন।</blockquote>`,
+      await userKb(f.id)
+    );
+    return sendLangPicker(ctx);
+  }
+  const note = payload
+    ? "ℹ️ আপনার অ্যাকাউন্ট আগে থেকেই আছে, তাই এই রেফার লিংকে কাউন্ট হয়নি (শুধু একদম নতুন ইউজার কাউন্ট হয়)।\n\n"
+    : "";
+  return ctx.reply(
+    `${note}${hd("👋", `স্বাগতম ${esc(u.username)}!`)}\n💰 Balance: <b>${tk(u.balance)}</b>\n📱 OTP Balance: <b>${tk(u.otpBalance)}</b>\n\n🟢 Good: <b>${u.totalGood || 0}</b>   🔴 Bad: <b>${u.totalBad || 0}</b>   🟡 Pending: <b>${u.totalPending || 0}</b>`,
+    await userKb(f.id)
+  );
+}
+
+async function cmdMenu
+>>>
+
+@@R cleaner-skip
+<<<
+  if (ctx.chat && ctx.chat.type !== "private") return;
+  const t = ctx.message?.text;
+===
+  if (ctx.chat && ctx.chat.type !== "private") return;
+  if (ctx.subBot) return next();
+  const t = ctx.message?.text;
+>>>
+
+@@R lang-reply
+<<<
+return ctx.reply("✅ ভাষা সেট হয়েছে।\n\n📱 <b>মেইন মেনু</b>", await userKb(ctx.from.id));
+===
+return ctx.subBot ? SUBS.menu(ctx, "✅ ভাষা সেট হয়েছে।") : ctx.reply("✅ ভাষা সেট হয়েছে।\n\n📱 <b>মেইন মেনু</b>", await userKb(ctx.from.id));
+>>>
+
+@@R i18nmiss
+<<<
+bot.command("i18ntest", adminOnly(async (ctx) => {
+===
+bot.command("i18nmiss", adminOnly(async (ctx) => {
+  const list = I18N.missing(30);
+  if (!list.length) return ctx.reply("✅ কোনো অনুবাদহীন লাইন জমা হয়নি।");
+  return ctx.reply(`🌐 অনুবাদ বাকি (শীর্ষ ${list.length}):\n\n` + list.map(([t, c], i) => `${i + 1}. (${c}x) ${t}`).join("\n").slice(0, 3800));
+}));
+
+bot.command("i18ntest", adminOnly(async (ctx) => {
+>>>
+
+@@R np-deps
+<<<
+  adminLabel: ABTN.otp, commitOps, dm,
+});
+===
+  adminLabel: ABTN.otp, commitOps, dm,
+  subTg: (id) => SUBS.tgOf(id), subGroup: (id) => SUBS.groupOf(id), subUser: (id) => SUBS.userOf(id),
+});
+>>>
+
+@@R subs-create
+<<<
+const USER_ROUTES = [
+===
+const SUBS = createSubBots({
+  bot, db, Markup, Timestamp, ib, kbBtn, BTN, esc, hd, screen, adminCb, setSession, clearSession, getSession,
+  ensureUser, I18N, isOwner, tkd, fmtDate, mainToken: BOT_TOKEN, openPanel: (ctx) => NP.open(ctx),
+});
+
+const USER_ROUTES = [
+>>>
+
+@@R hub
+<<<
+["owner", "👮 Sub Admins", "ap:subs", "primary"],
+===
+["owner", "👮 Sub Admins", "ap:subs", "primary"], ["owner", "🤖 Sub Bots", "sb_home", "success"],
+>>>
+
+@@R dispatch
+<<<
+        if (String(s.action).startsWith("pf_")) return PROOF.handleText(ctx, s, text);
+===
+        if (String(s.action).startsWith("sb_")) return SUBS.handleText(ctx, s, text);
+        if (String(s.action).startsWith("pf_")) return PROOF.handleText(ctx, s, text);
+>>>
+
+@@R start
+<<<
+PROOF.start();
+===
+PROOF.start();
+SUBS.start().catch((e) => console.error("SubBots start failed:", e.message));
+SHOP.start().catch((e) => console.error("Shop start failed:", e.message));
+>>>
+
+@@FILE binancepay.js
+
+@@R hub-back
+<<<
+  bot.action("bp_cancel", safe(async (ctx) => {
+===
+  bot.action("bp_hub_back", safe(async (ctx) => { await ctx.answerCbQuery().catch(() => {}); await ctx.deleteMessage().catch(() => {}); }));
+
+  bot.action("bp_cancel", safe(async (ctx) => {
+>>>
