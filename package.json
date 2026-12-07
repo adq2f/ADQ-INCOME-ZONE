@@ -5,7 +5,7 @@
   "main": "bot.js",
   "type": "module",
   "scripts": {
-    "start": "node apply_v6.mjs && node --no-network-family-autoselection --dns-result-order=ipv4first bot.js"
+    "start": "node adq_update.mjs && node --no-network-family-autoselection --dns-result-order=ipv4first bot.js"
   },
   "engines": {
     "node": "22.x"
